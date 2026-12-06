@@ -7,13 +7,14 @@ const ROWS := 40
 const TILE := 12.0
 var GRID := Vector2(18, 150)
 const R := 4.0
-var PY := 778.0
+var PY := 680.0
 const PW := 108.0
 const PH := 18.0
 const TOP_Y := 110.0
 const TOP_W := 92.0
 const CEILING := 90.0
-const DROP_SPEED := 155.0
+const TOUCH_HEIGHT := 160.0
+const COLOR_PERIOD := 1.4
 const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674")]
 const EFFECT_LABELS := ["↔", "»", "×2", "×4", "×8", "×16"]
 const INK := Color("edf4f6")
@@ -42,7 +43,8 @@ var top_phase := 0.0
 var top_x := 270.0
 var effect := -1
 var effect_left := 0.0
-var drops: Array[Dictionary] = []
+var top_kind := 0
+var color_elapsed := 0.0
 var sound_on := true
 var sounds: Array[AudioStreamWAV] = []
 var voices: Array[AudioStreamPlayer] = []
@@ -72,7 +74,7 @@ func update_layout() -> void:
 	var old_grid := GRID
 	W = maxf(540.0, size.x)
 	H = maxf(840.0, size.y)
-	PY = H - 62.0
+	PY = H - TOUCH_HEIGHT
 	GRID = Vector2((W - COLS * TILE) / 2.0, maxf(150.0, (TOP_Y + PH + PY - ROWS * TILE) / 2.0))
 	SOUND.position.x = W - 214.0
 	LANG.position.x = W - 110.0
@@ -142,7 +144,8 @@ func new_level() -> void:
 	cells.resize(COLS * ROWS)
 	cells.fill(0)
 	remaining = 0
-	var phase := float(level) * 0.71
+	var pattern_level := maxi(1, level - 3)
+	var phase := float(pattern_level) * 0.71
 	for y in range(ROWS):
 		for x in range(COLS):
 			var dx := float(x) - 20.5
@@ -151,25 +154,36 @@ func new_level() -> void:
 			var a := atan2(dy, dx)
 			var solid := absf(r - 16.0) < 3.0 or absf(r - 8.5) < 2.4 or r < 2.5
 			var gate := absf(sin(a + phase + (1.35 if r < 12.0 else 0.0))) < 0.17 and r > 3.0
-			if level % 3 == 2:
+			if pattern_level % 3 == 2:
 				solid = absf(dx) + absf(dy) < 23.0 and (floori((dx + dy + 80.0) / 5.0) % 2 == 0 or absf(dx) < 1.5)
 				gate = absf(dx - dy - 3.0) < 1.8
-			elif level % 3 == 0:
+			elif pattern_level % 3 == 0:
 				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > 0.12
 				gate = false
+			# Short, single-hit tutorial layouts before the original orbital maze.
+			if level == 1:
+				solid = x >= 7 and x <= 34 and x % 3 == 1 and (y == 12 or y == 16 or y == 20)
+				gate = false
+			elif level == 2:
+				solid = x >= 4 and x <= 37 and x % 2 == 0 and y >= 9 and y <= 21 and y % 4 == 1
+				gate = absf(dx) < 3.0
+			elif level == 3:
+				solid = absf(r - 12.0) < 1.5 and x % 2 == y % 2
+				gate = absf(sin(a + 0.6)) < 0.2
 			if solid and not gate:
-				cells[y * COLS + x] = 3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + level)) > 0.94 else 1)
+				cells[y * COLS + x] = 1 if level <= 3 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
 				remaining += 1
 	initial = remaining
 	top_phase = 0.0
 	top_x = TOP_W / 2.0
-	speed = minf(425.0 + (level - 1) * 22.0, 670.0)
+	top_kind = rng.randi_range(0, EFFECT_COLORS.size() - 1)
+	color_elapsed = 0.0
+	speed = minf(370.0 + (level - 1) * 18.0, 670.0)
 	reset_ball()
 
 func reset_ball() -> void:
 	ball = Vector2(paddle, PY - R - 2.0)
 	velocity = Vector2.ZERO
-	drops.clear()
 	effect = -1
 	effect_left = 0.0
 	state = "ready"
@@ -200,7 +214,7 @@ func pointer_down(p: Vector2) -> bool:
 		relaxed = not relaxed
 		save_settings()
 		new_game()
-	elif p.y >= PY - 125.0:
+	elif p.y >= PY + PH:
 		move_paddle(p.x)
 		if state == "over" or state == "cleared":
 			launch()
@@ -252,6 +266,10 @@ func advance_extras(dt: float) -> void:
 	top_phase += dt * 155.0
 	var span := W - TOP_W
 	top_x = TOP_W / 2.0 + pingpong(top_phase, span)
+	color_elapsed += dt
+	while color_elapsed >= COLOR_PERIOD:
+		color_elapsed -= COLOR_PERIOD
+		top_kind = (top_kind + 1) % EFFECT_COLORS.size()
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
 	if effect_left > 0.0:
 		effect_left = maxf(0.0, effect_left - dt)
@@ -259,41 +277,14 @@ func advance_extras(dt: float) -> void:
 			effect = -1
 			if velocity.length_squared() > 0.0:
 				velocity = velocity.normalized() * speed
-	for i in range(drops.size() - 1, -1, -1):
-		var item := drops[i]
-		var p: Vector2 = item["pos"]
-		var old_y := p.y
-		p.y += DROP_SPEED * dt
-		item["pos"] = p
-		if old_y - 10.0 <= PY + PH and p.y + 10.0 >= PY and absf(p.x - paddle) <= PW / 2.0 + 14.0:
-			activate(int(item["kind"]))
-			drops.remove_at(i)
-		elif p.y > H + 20.0:
-			drops.remove_at(i)
 
-func damage(i: int, p: Vector2, piercing: bool) -> void:
+func damage(i: int, piercing: bool) -> void:
 	cells[i] = 0 if piercing else cells[i] - 1
 	score += 10
 	best = maxi(best, score)
 	play_sound(0)
 	if cells[i] == 0:
 		remaining -= 1
-		if drops.size() < 5 and rng.randf() < 0.035:
-			var roll := rng.randf()
-			var kind := 0
-			if roll < 0.24:
-				kind = 0
-			elif roll < 0.48:
-				kind = 1
-			elif roll < 0.70:
-				kind = 2
-			elif roll < 0.85:
-				kind = 3
-			elif roll < 0.95:
-				kind = 4
-			else:
-				kind = 5
-			drops.append({"pos": p, "kind": kind})
 
 func step(dt: float) -> void:
 	var old := ball
@@ -315,12 +306,15 @@ func step(dt: float) -> void:
 			velocity.x = -absf(velocity.x)
 		if velocity.y < 0.0 and old.y - R >= TOP_Y + PH and ball.y - R <= TOP_Y + PH and absf(ball.x - top_x) <= TOP_W / 2.0 + R:
 			ball.y = TOP_Y + PH + R + 0.1
-			if effect == 0:
+			# The color at contact selects the effect; ceiling misses give nothing.
+			if top_kind == 0:
 				var upper_angle := clampf((ball.x - top_x) / (TOP_W / 2.0), -1.0, 1.0) * 1.18
-				velocity = Vector2(sin(upper_angle), cos(upper_angle)) * speed * multiplier()
+				if absf(upper_angle) < 0.1:
+					upper_angle = -0.1 if upper_angle < 0.0 else 0.1
+				velocity = Vector2(sin(upper_angle), cos(upper_angle)) * speed
 			else:
 				velocity.y = absf(velocity.y)
-			play_sound(1)
+			activate(top_kind)
 		if ball.y < CEILING + R:
 			ball.y = CEILING + R
 			velocity.y = absf(velocity.y)
@@ -346,7 +340,7 @@ func step(dt: float) -> void:
 			var nearest := ball.clamp(rect.position, rect.end)
 			if ball.distance_squared_to(nearest) > R * R:
 				continue
-			damage(i, rect.get_center(), piercing)
+			damage(i, piercing)
 			if piercing:
 				continue
 			if old.x + R <= rect.position.x or old.x - R >= rect.end.x:
@@ -364,7 +358,7 @@ func step(dt: float) -> void:
 		state = "cleared"
 		play_sound(4)
 		save_settings()
-	elif ball.y > H + R:
+	elif ball.y > PY + PH + R + 12.0:
 		play_sound(3)
 		if not relaxed:
 			lives -= 1
@@ -379,11 +373,12 @@ func _physics_process(delta: float) -> void:
 		advance_extras(delta)
 		if keyboard_held:
 			move_paddle(paddle + Input.get_axis("ui_left", "ui_right") * 420.0 * delta)
-		var n := maxi(1, ceili(velocity.length() * delta / 1.8))
-		for j in range(n):
-			step(delta / n)
-			if state != "playing":
-				break
+		# Recompute step size after every collision: a top hit may change speed instantly.
+		var time_left := delta
+		while time_left > 0.000001 and state == "playing":
+			var substep := minf(time_left, 1.8 / maxf(1.0, velocity.length()))
+			step(substep)
+			time_left -= substep
 	queue_redraw()
 
 func _notification(what: int) -> void:
@@ -430,18 +425,14 @@ func _draw() -> void:
 	var progress := 1.0 - float(remaining) / maxf(1.0, float(initial))
 	draw_rect(Rect2(18, 84, W - 36.0, 3), Color("25313c"))
 	draw_rect(Rect2(18, 84, (W - 36.0) * clampf(progress, 0.0, 1.0), 3), Color("46988b"))
-	var top_color := Color("78a8c9")
-	if effect == 0:
-		top_color = EFFECT_COLORS[0]
-	elif effect == 1:
-		top_color = Color("40505c")
+	var top_color: Color = EFFECT_COLORS[top_kind]
 	draw_rect(Rect2(top_x - TOP_W / 2.0, TOP_Y, TOP_W, PH), top_color)
-	for item in drops:
-		var p: Vector2 = item["pos"]
-		var kind: int = item["kind"]
-		draw_rect(Rect2(p - Vector2(19, 11), Vector2(38, 22)), EFFECT_COLORS[kind])
-		var text_width := ThemeDB.fallback_font.get_string_size(EFFECT_LABELS[kind], HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
-		label_at(EFFECT_LABELS[kind], p + Vector2(-text_width / 2.0, 5), 15, Color("10171e"))
+	var tag: String = EFFECT_LABELS[top_kind]
+	var tag_width := ThemeDB.fallback_font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	label_at(tag, Vector2(top_x - tag_width / 2.0, TOP_Y + 14.0), 15, Color("10171e"))
+	draw_rect(Rect2(top_x - TOP_W / 2.0, TOP_Y + PH + 3.0, TOP_W * (1.0 - color_elapsed / COLOR_PERIOD), 2), top_color)
+	draw_rect(Rect2(0, PY + PH + 14.0, W, H - PY - PH - 14.0), Color("10171e"))
+	draw_line(Vector2(0, PY + PH + 14.0), Vector2(W, PY + PH + 14.0), Color("344552"), 1.0)
 	draw_rect(Rect2(paddle - PW / 2.0, PY, PW, PH), Color("fa987a"))
 	if effect >= 0:
 		draw_circle(ball, R + 3.0, Color(EFFECT_COLORS[effect], 0.28))
@@ -458,4 +449,5 @@ func _draw() -> void:
 		elif state == "over":
 			message = tr2("Game over — hold to retry", "Fin de partida — mantén")
 		centered(message, PY - 68.0, 20)
-	centered(tr2("Hold and drag · Release to pause", "Mantén y arrastra · Suelta para pausar"), H - 17.0, 15, MUTED)
+	centered(tr2("HOLD + DRAG HERE", "MANTÉN Y ARRASTRA AQUÍ"), PY + 68.0, 17, MUTED)
+	centered(tr2("Release to pause", "Suelta para pausar"), PY + 94.0, 14, MUTED)
