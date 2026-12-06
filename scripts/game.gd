@@ -2,11 +2,12 @@
 extends Node2D
 var W := 540.0
 var H := 840.0
-const COLS := 42
-const ROWS := 40
-const TILE := 12.0
+var COLS := 21
+var ROWS := 20
+var TILE := 24.0
 var GRID := Vector2(18, 150)
-const R := 4.0
+const BASE_R := 4.0
+var R := 4.0
 var PY := 680.0
 const PW := 108.0
 const PH := 18.0
@@ -15,10 +16,12 @@ const TOP_W := 92.0
 const CEILING := 90.0
 const TOUCH_HEIGHT := 160.0
 const COLOR_PERIOD := 1.4
-const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674"), Color("a99be9"), Color("c2d5fa")]
-const EFFECT_LABELS := ["↔", "»", "×1.50", "×1.75", "×2", "×2.25", "×0.50", "×0.75"]
-const EFFECT_SPEEDS := [1.0, 1.0, 1.5, 1.75, 2.0, 2.25, 0.5, 0.75]
-const EFFECT_TIMES := [3.0, 4.0, 4.0, 4.0, 4.0, 4.0, 6.0, 6.0]
+const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674"), Color("a99be9"), Color("c2d5fa"), Color("ffae69"), Color("f06d83"), Color("78e8e1"), Color("e58ac4"), Color("a7e58a"), Color("9b9ec1"), Color("74c7ed"), Color("d98c62"), Color("9dddeb"), Color("b18c7c"), Color("d75465")]
+const EFFECT_LABELS := ["↔", "»", "×1.50", "×1.75", "×2", "×2.25", "×0.50", "×0.75", "BOOM", "½ P", "×3 B", "⇄", "BIG", "GHOST", "MAG", "CHAOS", "SAFE", "HEAVY", "REGEN"]
+const EFFECT_SPEEDS := [1.0, 1.0, 1.5, 1.75, 2.0, 2.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+const EFFECT_TIMES := [3.0, 4.0, 4.0, 4.0, 4.0, 4.0, 6.0, 6.0, 5.0, 6.0, 6.0, 4.0, 5.0, 5.0, 6.0, 6.0, 5.0, 5.0, 2.0]
+const NEW_POWER_EN := ["Shockwave", "Shrink", "Multiball", "Mirror", "Giant", "Ghost", "Magnet", "Chaos", "Shield", "Heavy", "Regeneration"]
+const NEW_POWER_ES := ["Onda expansiva", "Encogimiento", "Multibola", "Espejo", "Gigante", "Fantasma", "Imán", "Caos", "Escudo", "Pala pesada", "Regeneración"]
 const INK := Color("edf4f6")
 const MUTED := Color("a6c1cb")
 const MODE := Rect2(18, 15, 116, 34)
@@ -47,8 +50,14 @@ var effect := -1
 var effect_left := 0.0
 var top_kind := 0
 var color_elapsed := 0.0
-var fast_bag: Array[int] = []
-var other_bag: Array[int] = []
+var power_bag: Array[int] = []
+var original_cells := PackedInt32Array()
+var extras: Array[Dictionary] = []
+var auxiliary := false
+var aux_lost := false
+var target_paddle := 270.0
+var save_elapsed := 0.0
+var loaded := false
 var sound_on := true
 var sounds: Array[AudioStreamWAV] = []
 var voices: Array[AudioStreamPlayer] = []
@@ -69,7 +78,109 @@ func _ready() -> void:
 		relaxed = bool(settings.get_value("game", "relaxed", false))
 		best = int(settings.get_value("game", "best", 0))
 		sound_on = bool(settings.get_value("game", "sound", true))
-	new_game()
+	if not load_game():
+		new_game()
+	loaded = true
+
+func configure_grid() -> void:
+	COLS = 21 if level < 6 else 42
+	ROWS = 20 if level < 6 else 40
+	TILE = 24.0 if level < 6 else 12.0
+	GRID = Vector2((W - COLS * TILE) / 2.0, maxf(150.0, (TOP_Y + PH + PY - ROWS * TILE) / 2.0))
+
+func paddle_width() -> float:
+	return PW * 0.5 if effect == 9 else PW
+
+func power_count() -> int:
+	return mini(EFFECT_LABELS.size(), 8 + maxi(0, floori((level - 5) / 2.0) + 1))
+
+func save_path() -> String:
+	return "user://relaxed_v5.cfg" if relaxed else "user://classic_v5.cfg"
+
+func save_game() -> void:
+	if not loaded or cells.size() != COLS * ROWS or auxiliary:
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("run", "data", {
+		"level": level, "score": score, "lives": lives, "state": state,
+		"cells": cells, "original": original_cells, "initial": initial,
+		"ball": ball - GRID, "velocity": velocity, "paddle": paddle / W,
+		"top_phase": top_phase, "top_kind": top_kind, "color_elapsed": color_elapsed,
+		"effect": effect, "effect_left": effect_left, "bag": power_bag,
+		"extras": extras.map(func(item: Dictionary) -> Dictionary: return {"pos": item["pos"] - GRID, "vel": item["vel"]})
+	})
+	var path := save_path()
+	var tmp := path + ".tmp"
+	if cfg.save(tmp) == OK:
+		var absolute := ProjectSettings.globalize_path(path)
+		var backup := absolute + ".bak"
+		if FileAccess.file_exists(absolute):
+			if FileAccess.file_exists(backup):
+				DirAccess.remove_absolute(backup)
+			if DirAccess.rename_absolute(absolute, backup) != OK:
+				return
+		DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), absolute)
+	save_settings()
+
+func load_game() -> bool:
+	var cfg := ConfigFile.new()
+	if cfg.load(save_path()) != OK:
+		if cfg.load(save_path() + ".bak") != OK:
+			return false
+	var d: Variant = cfg.get_value("run", "data", {})
+	if not d is Dictionary:
+		return false
+	var saved_level := int(d.get("level", 0))
+	if saved_level < 1:
+		return false
+	var expected := 420 if saved_level < 6 else 1680
+	var saved_cells: Variant = d.get("cells")
+	var saved_original: Variant = d.get("original")
+	if not saved_cells is PackedInt32Array or not saved_original is PackedInt32Array:
+		return false
+	if saved_cells.size() != expected or saved_original.size() != expected:
+		return false
+	level = saved_level
+	configure_grid()
+	cells = saved_cells
+	original_cells = saved_original
+	remaining = 0
+	for value in cells:
+		if value > 0:
+			remaining += 1
+	initial = maxi(remaining, int(d.get("initial", remaining)))
+	score = maxi(0, int(d.get("score", 0)))
+	best = maxi(best, score)
+	lives = clampi(int(d.get("lives", 5)), 0, 5)
+	state = str(d.get("state", "ready"))
+	if not state in ["ready", "playing", "cleared", "over"]:
+		state = "ready"
+	speed = minf(370.0 + (level - 1) * 18.0, 670.0)
+	effect = clampi(int(d.get("effect", -1)), -1, power_count() - 1)
+	effect_left = clampf(float(d.get("effect_left", 0.0)), 0.0, 6.0)
+	if effect_left <= 0.0:
+		effect = -1
+	R = BASE_R * 3.0 if effect == 12 else BASE_R
+	paddle = clampf(float(d.get("paddle", 0.5)) * W, paddle_width() / 2.0, W - paddle_width() / 2.0)
+	target_paddle = paddle
+	ball = Vector2(d.get("ball", Vector2.ZERO)) + GRID
+	velocity = Vector2(d.get("velocity", Vector2.ZERO))
+	top_phase = maxf(0.0, float(d.get("top_phase", 0.0)))
+	top_x = TOP_W / 2.0 + pingpong(top_phase, W - TOP_W)
+	top_kind = clampi(int(d.get("top_kind", 0)), 0, power_count() - 1)
+	color_elapsed = clampf(float(d.get("color_elapsed", 0.0)), 0.0, COLOR_PERIOD)
+	power_bag.clear()
+	for kind in d.get("bag", []):
+		if int(kind) >= 0 and int(kind) < power_count():
+			power_bag.append(int(kind))
+	extras.clear()
+	if effect == 10:
+		for item in d.get("extras", []):
+			extras.append({"pos": Vector2(item["pos"]) + GRID, "vel": Vector2(item["vel"])})
+	holding = false
+	if state == "ready":
+		ball = Vector2(paddle, PY - R - 2.0)
+	return true
 
 func update_layout() -> void:
 	var size := get_viewport_rect().size
@@ -79,7 +190,7 @@ func update_layout() -> void:
 	W = maxf(540.0, size.x)
 	H = maxf(840.0, size.y)
 	PY = H - TOUCH_HEIGHT
-	GRID = Vector2((W - COLS * TILE) / 2.0, maxf(150.0, (TOP_Y + PH + PY - ROWS * TILE) / 2.0))
+	configure_grid()
 	SOUND.position.x = W - 214.0
 	LANG.position.x = W - 110.0
 	paddle = clampf(paddle, PW / 2.0, W - PW / 2.0)
@@ -145,15 +256,19 @@ func new_game() -> void:
 	new_level()
 
 func new_level() -> void:
+	configure_grid()
 	cells.resize(COLS * ROWS)
 	cells.fill(0)
 	remaining = 0
-	var pattern_level := maxi(1, level - 3)
+	var pattern_level := maxi(1, level - 1)
 	var phase := float(pattern_level) * 0.71
 	for y in range(ROWS):
 		for x in range(COLS):
-			var dx := float(x) - 20.5
-			var dy := float(y) - 18.5
+			var scale := TILE / 12.0
+			var gx := (float(x) + 0.5) * scale - 0.5
+			var gy := (float(y) + 0.5) * scale - 0.5
+			var dx := gx - 20.5
+			var dy := gy - 18.5
 			var r := Vector2(dx, dy).length()
 			var a := atan2(dy, dx)
 			var solid := absf(r - 16.0) < 3.0 or absf(r - 8.5) < 2.4 or r < 2.5
@@ -164,33 +279,30 @@ func new_level() -> void:
 			elif pattern_level % 3 == 0:
 				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > 0.12
 				gate = false
-			# Compact beginner mazes: contiguous brick masses, with wide open passages.
+			# The former third level becomes the first, with double-sized bricks.
 			if level == 1:
-				solid = x >= 9 and x <= 32 and y >= 12 and y <= 24
-				gate = (x >= 18 and x <= 23) or (y >= 16 and y <= 19)
-			elif level == 2:
-				solid = x >= 6 and x <= 35 and y >= 8 and y <= 29
-				gate = (x >= 18 and x <= 23) or (y >= 17 and y <= 20) or ((x >= 10 and x <= 13 or x >= 28 and x <= 31) and y >= 20) or ((x >= 10 and x <= 13 or x >= 28 and x <= 31) and y <= 17)
-			elif level == 3:
-				solid = x >= 4 and x <= 37 and y >= 5 and y <= 32
-				# Alternating entrances, connected transverse tunnels and blind bays.
-				gate = (y >= 10 and y <= 13 and x <= 31) or (y >= 20 and y <= 23 and x >= 10) or (x >= 18 and x <= 21 and y >= 13 and y <= 20) or (x >= 9 and x <= 12 and y >= 23) or (x >= 29 and x <= 32 and y <= 10) or (x >= 25 and x <= 28 and y >= 27)
+				solid = gx >= 4 and gx <= 37 and gy >= 5 and gy <= 32
+				gate = (gy >= 10 and gy <= 13 and gx <= 31) or (gy >= 20 and gy <= 23 and gx >= 10) or (gx >= 18 and gx <= 21 and gy >= 13 and gy <= 20) or (gx >= 9 and gx <= 12 and gy >= 23) or (gx >= 29 and gx <= 32 and gy <= 10) or (gx >= 25 and gx <= 28 and gy >= 27)
 
 			if solid and not gate:
-				cells[y * COLS + x] = 1 if level <= 3 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
+				cells[y * COLS + x] = 1 if level <= 5 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
 				remaining += 1
 	initial = remaining
+	original_cells = cells.duplicate()
 	top_phase = 0.0
 	top_x = TOP_W / 2.0
-	fast_bag.clear()
-	other_bag.clear()
-	top_kind = 0 if rng.randf() < 0.5 else 2
+	power_bag.clear()
+	top_kind = -1
 	next_top_kind()
 	color_elapsed = 0.0
 	speed = minf(370.0 + (level - 1) * 18.0, 670.0)
 	reset_ball()
+	save_game()
 
 func reset_ball() -> void:
+	R = BASE_R
+	extras.clear()
+	target_paddle = paddle
 	ball = Vector2(paddle, PY - R - 2.0)
 	velocity = Vector2.ZERO
 	effect = -1
@@ -208,7 +320,10 @@ func launch() -> void:
 		new_level()
 
 func move_paddle(x: float) -> void:
-	paddle = clampf(x, PW / 2.0, W - PW / 2.0)
+	target_paddle = W - x if effect == 11 else x
+	target_paddle = clampf(target_paddle, paddle_width() / 2.0, W - paddle_width() / 2.0)
+	if effect != 17:
+		paddle = target_paddle
 	if state == "ready":
 		ball.x = paddle
 
@@ -220,9 +335,11 @@ func pointer_down(p: Vector2) -> bool:
 		sound_on = not sound_on
 		save_settings()
 	elif MODE.has_point(p):
+		save_game()
 		relaxed = not relaxed
 		save_settings()
-		new_game()
+		if not load_game():
+			new_game()
 	elif p.y >= PY + PH:
 		move_paddle(p.x)
 		if state == "over" or state == "cleared":
@@ -240,6 +357,7 @@ func _input(event: InputEvent) -> void:
 		elif not event.pressed and finger == event.index:
 			finger = -1
 			holding = false
+			save_game()
 	elif event is InputEventScreenDrag:
 		if event.index == finger and holding:
 			move_paddle(event.position.x)
@@ -250,12 +368,15 @@ func _input(event: InputEvent) -> void:
 			else:
 				mouse_held = false
 				holding = false
+				save_game()
 	elif event is InputEventMouseMotion:
 		if mouse_held:
 			move_paddle(event.position.x)
 	elif event is InputEventKey and event.keycode == KEY_SPACE and not event.echo:
 		keyboard_held = event.pressed
 		holding = keyboard_held
+		if not holding:
+			save_game()
 		if holding:
 			if state == "over" or state == "cleared":
 				launch()
@@ -264,23 +385,71 @@ func _input(event: InputEvent) -> void:
 func multiplier() -> float:
 	return float(EFFECT_SPEEDS[effect]) if effect >= 0 else 1.0
 
+func power_group(kind: int) -> int:
+	if kind >= 2 and kind <= 5:
+		return 1
+	if kind == 6 or kind == 7:
+		return 2
+	if kind >= 9 and kind % 2 == 1 or kind == 18:
+		return 3
+	return 4
+
 func next_top_kind() -> void:
-	# Alternate fast effects with slow/utility effects; shuffle each bag independently.
-	var was_fast := top_kind >= 2 and top_kind <= 5
-	if was_fast:
-		if other_bag.is_empty():
-			other_bag.assign([0, 1, 6, 7])
-			other_bag.shuffle()
-		top_kind = other_bag.pop_back()
-	else:
-		if fast_bag.is_empty():
-			fast_bag.assign([2, 3, 4, 5])
-			fast_bag.shuffle()
-		top_kind = fast_bag.pop_back()
+	if power_bag.is_empty():
+		for kind in range(power_count()):
+			power_bag.append(kind)
+		power_bag.shuffle()
+	var chosen := -1
+	for i in range(power_bag.size()):
+		if power_bag[i] != top_kind and power_group(power_bag[i]) != power_group(top_kind):
+			chosen = i
+			break
+	if chosen == -1:
+		for i in range(power_bag.size()):
+			if power_bag[i] != top_kind:
+				chosen = i
+				break
+	if chosen == -1:
+		chosen = 0
+	top_kind = power_bag[chosen]
+	power_bag.remove_at(chosen)
+
+func clear_effect() -> void:
+	effect = -1
+	effect_left = 0.0
+	R = BASE_R
+	extras.clear()
+	target_paddle = paddle
+	paddle = clampf(paddle, PW / 2.0, W - PW / 2.0)
+	if velocity.length_squared() > 0.0:
+		velocity = velocity.normalized() * speed
+
+func regenerate() -> void:
+	var eligible: Array[int] = []
+	for i in range(cells.size()):
+		if cells[i] != 0 or original_cells[i] <= 0:
+			continue
+		var p := GRID + Vector2(i % COLS, floori(float(i) / COLS)) * TILE + Vector2.ONE * TILE / 2.0
+		if ball.distance_to(p) > TILE * 2.0:
+			eligible.append(i)
+	eligible.shuffle()
+	var amount := mini(eligible.size(), ceili(float(initial - remaining) * 0.05))
+	for j in range(amount):
+		cells[eligible[j]] = 1
+		remaining += 1
 
 func activate(kind: int) -> void:
+	clear_effect()
 	effect = kind
 	effect_left = float(EFFECT_TIMES[kind])
+	if kind == 12:
+		R = BASE_R * 3.0
+		ball.y = maxf(ball.y, TOP_Y + PH + R + 0.1)
+	elif kind == 10:
+		for angle in [-0.38, 0.38]:
+			extras.append({"pos": ball, "vel": velocity.rotated(angle)})
+	elif kind == 18:
+		regenerate()
 	if velocity.length_squared() > 0.0:
 		velocity = velocity.normalized() * speed * multiplier()
 	play_sound(2)
@@ -294,12 +463,12 @@ func advance_extras(dt: float) -> void:
 		color_elapsed -= COLOR_PERIOD
 		next_top_kind()
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
+	if effect == 17:
+		paddle = move_toward(paddle, target_paddle, 210.0 * dt)
 	if effect_left > 0.0:
 		effect_left = maxf(0.0, effect_left - dt)
 		if effect_left == 0.0:
-			effect = -1
-			if velocity.length_squared() > 0.0:
-				velocity = velocity.normalized() * speed
+			clear_effect()
 
 func damage(i: int, piercing: bool) -> void:
 	cells[i] = 0 if piercing else cells[i] - 1
@@ -309,7 +478,17 @@ func damage(i: int, piercing: bool) -> void:
 	if cells[i] == 0:
 		remaining -= 1
 
+func shockwave(x: int, y: int) -> void:
+	for yy in range(maxi(0, y - 1), mini(ROWS - 1, y + 1) + 1):
+		for xx in range(maxi(0, x - 1), mini(COLS - 1, x + 1) + 1):
+			var i := yy * COLS + xx
+			if cells[i] > 0:
+				damage(i, true)
+
 func step(dt: float) -> void:
+	if effect == 14 and velocity.y > 0.0 and ball.y > PY - 200.0:
+		velocity.x += clampf((paddle - ball.x) * 5.0, -600.0, 600.0) * dt
+		velocity = velocity.normalized() * speed * multiplier()
 	var old := ball
 	ball += velocity * dt
 	var piercing := effect == 1
@@ -337,12 +516,15 @@ func step(dt: float) -> void:
 				velocity = Vector2(sin(upper_angle), cos(upper_angle)) * speed
 			else:
 				velocity.y = absf(velocity.y)
-			activate(top_kind)
+			if not auxiliary:
+				activate(top_kind)
 		if ball.y < CEILING + R:
 			ball.y = CEILING + R
 			velocity.y = absf(velocity.y)
-	if velocity.y > 0.0 and old.y + R <= PY and ball.y + R >= PY and absf(ball.x - paddle) <= PW / 2.0 + R:
-		var angle := clampf((ball.x - paddle) / (PW / 2.0), -1.0, 1.0) * 1.18
+	if velocity.y > 0.0 and old.y + R <= PY and ball.y + R >= PY and absf(ball.x - paddle) <= paddle_width() / 2.0 + R:
+		var angle := clampf((ball.x - paddle) / (paddle_width() / 2.0), -1.0, 1.0) * 1.18
+		if effect == 15:
+			angle = clampf(angle + rng.randf_range(-0.45, 0.45), -1.18, 1.18)
 		if absf(angle) < 0.1:
 			angle = -0.1 if angle < 0 else 0.1
 		velocity = Vector2(sin(angle), -cos(angle)) * speed * multiplier()
@@ -364,6 +546,8 @@ func step(dt: float) -> void:
 			if ball.distance_squared_to(nearest) > R * R:
 				continue
 			damage(i, piercing)
+			if effect == 8:
+				shockwave(x, y)
 			if piercing:
 				continue
 			if old.x + R <= rect.position.x or old.x - R >= rect.end.x:
@@ -374,6 +558,8 @@ func step(dt: float) -> void:
 				velocity.x = -velocity.x
 			else:
 				velocity.y = -velocity.y
+			if effect == 15:
+				velocity = velocity.rotated(rng.randf_range(-0.22, 0.22))
 			ball = old
 			hit = true
 			break
@@ -382,6 +568,19 @@ func step(dt: float) -> void:
 		play_sound(4)
 		save_settings()
 	elif ball.y > PY + PH + R + 12.0:
+		if effect == 16:
+			ball.y = PY - R - 0.1
+			velocity.y = -absf(velocity.y)
+			play_sound(1)
+			return
+		if auxiliary:
+			aux_lost = true
+			return
+		if not extras.is_empty():
+			var replacement: Dictionary = extras.pop_back()
+			ball = replacement["pos"]
+			velocity = replacement["vel"]
+			return
 		play_sound(3)
 		if not relaxed:
 			lives -= 1
@@ -390,6 +589,32 @@ func step(dt: float) -> void:
 			save_settings()
 		else:
 			reset_ball()
+		save_game()
+
+func advance_secondary(delta: float) -> void:
+	if extras.is_empty() or state != "playing":
+		return
+	var main_pos := ball
+	var main_vel := velocity
+	auxiliary = true
+	for i in range(extras.size() - 1, -1, -1):
+		ball = extras[i]["pos"]
+		velocity = extras[i]["vel"]
+		aux_lost = false
+		var left := delta
+		while left > 0.000001 and state == "playing" and not aux_lost:
+			var substep := minf(left, 1.8 / maxf(1.0, velocity.length()))
+			step(substep)
+			left -= substep
+		if aux_lost:
+			extras.remove_at(i)
+		else:
+			extras[i] = {"pos": ball, "vel": velocity}
+		if state != "playing":
+			break
+	ball = main_pos
+	velocity = main_vel
+	auxiliary = false
 
 func _physics_process(delta: float) -> void:
 	if holding and state == "playing":
@@ -402,6 +627,11 @@ func _physics_process(delta: float) -> void:
 			var substep := minf(time_left, 1.8 / maxf(1.0, velocity.length()))
 			step(substep)
 			time_left -= substep
+		advance_secondary(delta)
+		save_elapsed += delta
+		if save_elapsed >= 2.0 or state != "playing":
+			save_elapsed = 0.0
+			save_game()
 	queue_redraw()
 
 func _notification(what: int) -> void:
@@ -410,6 +640,7 @@ func _notification(what: int) -> void:
 		mouse_held = false
 		keyboard_held = false
 		finger = -1
+		save_game()
 		save_settings()
 
 func label_at(s: String, p: Vector2, size: int, color: Color = INK) -> void:
@@ -441,7 +672,7 @@ func _draw() -> void:
 			var value := cells[y * COLS + x]
 			if value == 0:
 				continue
-			var r := Vector2(x - 20.5, y - 18.5).length()
+			var r := Vector2((x + 0.5) * TILE / 12.0 - 21.0, (y + 0.5) * TILE / 12.0 - 19.0).length()
 			var color := Color("f4ce69") if value == 3 else (Color("c88068") if value == 2 else (Color("487fa6") if r > 12.0 else Color("46988b")))
 			var p := GRID + Vector2(x, y) * TILE
 			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), color)
@@ -456,10 +687,16 @@ func _draw() -> void:
 	draw_rect(Rect2(top_x - TOP_W / 2.0, TOP_Y + PH + 3.0, TOP_W * (1.0 - color_elapsed / COLOR_PERIOD), 2), top_color)
 	draw_rect(Rect2(0, PY + PH + 14.0, W, H - PY - PH - 14.0), Color("10171e"))
 	draw_line(Vector2(0, PY + PH + 14.0), Vector2(W, PY + PH + 14.0), Color("344552"), 1.0)
-	draw_rect(Rect2(paddle - PW / 2.0, PY, PW, PH), Color("fa987a"))
-	if effect >= 0:
-		draw_circle(ball, R + 3.0, Color(EFFECT_COLORS[effect], 0.28))
-	draw_circle(ball, R, EFFECT_COLORS[effect] if effect >= 0 else Color("fff7e2"))
+	draw_rect(Rect2(paddle - paddle_width() / 2.0, PY, paddle_width(), PH), Color("fa987a"))
+	if effect == 16:
+		draw_line(Vector2(0, PY + PH + 9.0), Vector2(W, PY + PH + 9.0), EFFECT_COLORS[16], 3.0)
+	var visible_ball := effect != 13 or fmod(effect_left, 0.65) > 0.3 or ball.y > PY - 110.0
+	if visible_ball:
+		if effect >= 0:
+			draw_circle(ball, R + 3.0, Color(EFFECT_COLORS[effect], 0.28))
+		draw_circle(ball, R, EFFECT_COLORS[effect] if effect >= 0 else Color("fff7e2"))
+	for item in extras:
+		draw_circle(item["pos"], BASE_R, EFFECT_COLORS[10])
 	if effect >= 0:
 		centered(EFFECT_LABELS[effect] + "  %.1fs" % effect_left, PY - 19.0, 20, EFFECT_COLORS[effect])
 	if not holding or state != "playing":
@@ -472,5 +709,8 @@ func _draw() -> void:
 		elif state == "over":
 			message = tr2("Game over — hold to retry", "Fin de partida — mantén")
 		centered(message, PY - 68.0, 20)
+		if state == "ready" and level >= 5 and level <= 25 and level % 2 == 1:
+			var idx := floori((level - 5) / 2.0)
+			centered(tr2("New power: " + NEW_POWER_EN[idx], "Nuevo poder: " + NEW_POWER_ES[idx]), PY - 47.0, 14, MUTED)
 	centered(tr2("HOLD + DRAG HERE", "MANTÉN Y ARRASTRA AQUÍ"), PY + 68.0, 17, MUTED)
 	centered(tr2("Release to pause", "Suelta para pausar"), PY + 94.0, 14, MUTED)
