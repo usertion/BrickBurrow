@@ -4,7 +4,11 @@
 
 An Android-first, free and open-source brick breaker built with Godot 4.3. Break through orbital mazes, diagonal structures and spirals. No ads, tracking, accounts or network permissions.
 
-## Android alpha
+## Android alpha 0.6.0
+
+- Double ball diameter (16 game units), with simultaneous contact damage and wider passages in newly generated fine-grid mazes.
+- Classic mode: up to nine lives. Every 50 bricks destroyed without touching the player's paddle grants an extra life; odd-numbered levels feature a three-hit vital heart brick. Piercing and shockwave powers may destroy it directly. No falling prizes.
+- Combo and vital brick state are saved locally; existing v0.5 saves remain readable. An old ball position may be relocated to the paddle if the larger ball overlaps the level.
 
 - Portrait touch controls: hold in the dedicated touch zone below the paddle to launch, drag to move, release to pause.
 - Classic mode (five lives) and relaxed mode (unlimited lives).
@@ -26,6 +30,8 @@ Open [GitHub Actions](https://github.com/usertion/BrickBurrow/actions), select a
 Use Godot 4.3 stable with its matching export templates, Java 17 and the Android SDK. Import `project.godot`, open the Android export preset and export with debug signing. See [Godot Android export documentation](https://docs.godotengine.org/en/4.3/tutorials/export/exporting_for_android.html).
 
 ## Español
+
+Desde la v0.6, bola de doble diámetro, impactos simultáneos contra ladrillos vecinos y pasadizos más anchos en nuevos laberintos de cuadrícula fina. En modo clásico: máximo de nueve vidas, una vida por cada racha de 50 ladrillos destruidos sin tocar tu pala y un ladrillo vital de tres impactos en los niveles impares (el cuchillo y la onda expansiva pueden destruirlo directamente). Se guardan también las rachas y el ladrillo vital; se mantienen las partidas v0.5 si la instalación conserva los datos.
 
 BrickBurrow es un rompeladrillos libre para Android. Mantén pulsada la zona táctil bajo la pala y arrastra para moverla; al soltar, la partida se pausa. La pala superior automática cambia de color cada 1,4 segundos y activa el efecto correspondiente cuando la bola impacta en ella. Sin premios que caigan. El antiguo tercer laberinto pasa al nivel 1 y el orbital al nivel 2. Ladrillos de tamaño doble hasta el nivel 5; tamaño original a partir del 6. Se desbloquea un nuevo poder cada dos niveles desde el 5 hasta el 25. Guardado automático local, con partidas independientes en modo clásico y relajado. Efectos: rebote direccional (3 s), cuchillo (4 s), aceleraciones 1,50× / 1,75× / 2× / 2,25× (4 s) y ralentizaciones 0,50× / 0,75× (6 s). Orden aleatorio que favorece la alternancia de categorías. Sonido y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
 
