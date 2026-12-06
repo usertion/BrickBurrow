@@ -6,10 +6,11 @@ An Android-first, free and open-source brick breaker built with Godot 4.3. Break
 
 ## Android alpha
 
-- Portrait touch controls: hold near the paddle to launch, drag to move, release to pause.
+- Portrait touch controls: hold in the dedicated touch zone below the paddle to launch, drag to move, release to pause.
 - Classic mode (five lives) and relaxed mode (unlimited lives).
 - Procedural levels, three brick strengths, local high score.
-- Autonomous upper paddle, six falling power-ups, synthesized sound effects and immersive fullscreen.
+- Autonomous upper paddle cycles through six power-up colors every 1.4 seconds; hitting it activates the current effect. No falling prizes. Synthesized sound effects and immersive fullscreen.
+- Three shorter introductory levels; the original orbital maze is level 4.
 - English and Spanish UI.
 - Package: `io.github.usertion.brickburrow`.
 
@@ -23,7 +24,7 @@ Use Godot 4.3 stable with its matching export templates, Java 17 and the Android
 
 ## Español
 
-BrickBurrow es un rompeladrillos libre para Android. Mantén pulsado cerca de la pala para lanzar y arrastra para moverla; al soltar, la partida se pausa. Pala superior automática, premios, sonidos y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
+BrickBurrow es un rompeladrillos libre para Android. Mantén pulsada la zona táctil bajo la pala y arrastra para moverla; al soltar, la partida se pausa. La pala superior automática cambia de color cada 1,4 segundos y activa el efecto correspondiente cuando la bola impacta en ella. Sin premios que caigan. Tres niveles introductorios y el laberinto orbital original en el nivel 4. Sonido y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
 
 Para probarlo, descarga el artefacto de una compilación correcta en [Actions](https://github.com/usertion/BrickBurrow/actions), descomprímelo e instala el APK. Es una versión alfa de pruebas; todavía no está validada en dispositivos reales. La firma de depuración puede cambiar entre compilaciones, por lo que quizá debas desinstalar la anterior.
 
@@ -32,7 +33,7 @@ Para probarlo, descarga el artefacto de una compilación correcta en [Actions](h
 - [x] Core gameplay / Mecánica principal
 - [x] Original level generation / Generación original de niveles
 - [x] First Android device test / Primera prueba en Android (0.1.0)
-- [x] Hold-to-play, rival paddle, power-ups and sound / Control por pulsación, pala rival, premios y sonido
+- [x] Hold-to-play, cycling power paddle, introductory levels and sound / Control por pulsación, pala de poderes, niveles iniciales y sonido
 - [ ] Multiball and advanced effects / Multibola y efectos avanzados
 - [ ] Stable signed releases and F-Droid / Versiones firmadas estables y F-Droid
 
