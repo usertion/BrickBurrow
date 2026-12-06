@@ -15,8 +15,10 @@ const TOP_W := 92.0
 const CEILING := 90.0
 const TOUCH_HEIGHT := 160.0
 const COLOR_PERIOD := 1.4
-const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674")]
-const EFFECT_LABELS := ["↔", "»", "×2", "×4", "×8", "×16"]
+const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674"), Color("a99be9"), Color("c2d5fa")]
+const EFFECT_LABELS := ["↔", "»", "×1.50", "×1.75", "×2", "×2.25", "×0.50", "×0.75"]
+const EFFECT_SPEEDS := [1.0, 1.0, 1.5, 1.75, 2.0, 2.25, 0.5, 0.75]
+const EFFECT_TIMES := [3.0, 4.0, 4.0, 4.0, 4.0, 4.0, 6.0, 6.0]
 const INK := Color("edf4f6")
 const MUTED := Color("a6c1cb")
 const MODE := Rect2(18, 15, 116, 34)
@@ -45,6 +47,8 @@ var effect := -1
 var effect_left := 0.0
 var top_kind := 0
 var color_elapsed := 0.0
+var fast_bag: Array[int] = []
+var other_bag: Array[int] = []
 var sound_on := true
 var sounds: Array[AudioStreamWAV] = []
 var voices: Array[AudioStreamPlayer] = []
@@ -160,23 +164,28 @@ func new_level() -> void:
 			elif pattern_level % 3 == 0:
 				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > 0.12
 				gate = false
-			# Short, single-hit tutorial layouts before the original orbital maze.
+			# Compact beginner mazes: contiguous brick masses, with wide open passages.
 			if level == 1:
-				solid = x >= 7 and x <= 34 and x % 3 == 1 and (y == 12 or y == 16 or y == 20)
-				gate = false
+				solid = x >= 9 and x <= 32 and y >= 12 and y <= 24
+				gate = (x >= 18 and x <= 23) or (y >= 16 and y <= 19)
 			elif level == 2:
-				solid = x >= 4 and x <= 37 and x % 2 == 0 and y >= 9 and y <= 21 and y % 4 == 1
-				gate = absf(dx) < 3.0
+				solid = x >= 6 and x <= 35 and y >= 8 and y <= 29
+				gate = (x >= 18 and x <= 23) or (y >= 17 and y <= 20) or ((x >= 10 and x <= 13 or x >= 28 and x <= 31) and y >= 20) or ((x >= 10 and x <= 13 or x >= 28 and x <= 31) and y <= 17)
 			elif level == 3:
-				solid = absf(r - 12.0) < 1.5 and x % 2 == y % 2
-				gate = absf(sin(a + 0.6)) < 0.2
+				solid = x >= 4 and x <= 37 and y >= 5 and y <= 32
+				# Alternating entrances, connected transverse tunnels and blind bays.
+				gate = (y >= 10 and y <= 13 and x <= 31) or (y >= 20 and y <= 23 and x >= 10) or (x >= 18 and x <= 21 and y >= 13 and y <= 20) or (x >= 9 and x <= 12 and y >= 23) or (x >= 29 and x <= 32 and y <= 10) or (x >= 25 and x <= 28 and y >= 27)
+
 			if solid and not gate:
 				cells[y * COLS + x] = 1 if level <= 3 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
 				remaining += 1
 	initial = remaining
 	top_phase = 0.0
 	top_x = TOP_W / 2.0
-	top_kind = rng.randi_range(0, EFFECT_COLORS.size() - 1)
+	fast_bag.clear()
+	other_bag.clear()
+	top_kind = 0 if rng.randf() < 0.5 else 2
+	next_top_kind()
 	color_elapsed = 0.0
 	speed = minf(370.0 + (level - 1) * 18.0, 670.0)
 	reset_ball()
@@ -253,11 +262,25 @@ func _input(event: InputEvent) -> void:
 			launch()
 
 func multiplier() -> float:
-	return pow(2.0, float(effect - 1)) if effect >= 2 else 1.0
+	return float(EFFECT_SPEEDS[effect]) if effect >= 0 else 1.0
+
+func next_top_kind() -> void:
+	# Alternate fast effects with slow/utility effects; shuffle each bag independently.
+	var was_fast := top_kind >= 2 and top_kind <= 5
+	if was_fast:
+		if other_bag.is_empty():
+			other_bag.assign([0, 1, 6, 7])
+			other_bag.shuffle()
+		top_kind = other_bag.pop_back()
+	else:
+		if fast_bag.is_empty():
+			fast_bag.assign([2, 3, 4, 5])
+			fast_bag.shuffle()
+		top_kind = fast_bag.pop_back()
 
 func activate(kind: int) -> void:
 	effect = kind
-	effect_left = 3.0 if kind == 0 else 2.0
+	effect_left = float(EFFECT_TIMES[kind])
 	if velocity.length_squared() > 0.0:
 		velocity = velocity.normalized() * speed * multiplier()
 	play_sound(2)
@@ -269,7 +292,7 @@ func advance_extras(dt: float) -> void:
 	color_elapsed += dt
 	while color_elapsed >= COLOR_PERIOD:
 		color_elapsed -= COLOR_PERIOD
-		top_kind = (top_kind + 1) % EFFECT_COLORS.size()
+		next_top_kind()
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
 	if effect_left > 0.0:
 		effect_left = maxf(0.0, effect_left - dt)
