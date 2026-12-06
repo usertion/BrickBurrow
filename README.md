@@ -9,8 +9,9 @@ An Android-first, free and open-source brick breaker built with Godot 4.3. Break
 - Portrait touch controls: hold in the dedicated touch zone below the paddle to launch, drag to move, release to pause.
 - Classic mode (five lives) and relaxed mode (unlimited lives).
 - Procedural levels, three brick strengths, local high score.
-- Autonomous upper paddle cycles through six power-up colors every 1.4 seconds; hitting it activates the current effect. No falling prizes. Synthesized sound effects and immersive fullscreen.
-- Three shorter introductory levels; the original orbital maze is level 4.
+- Autonomous upper paddle cycles through eight power-up colors every 1.4 seconds; hitting it activates the current effect. No falling prizes. Synthesized sound effects and immersive fullscreen.
+- Three compact introductory mazes with increasingly intricate passages; the original orbital maze is level 4.
+- Effects: directional bounce (3 s), piercing (4 s), 1.50× / 1.75× / 2× / 2.25× speed (4 s), 0.50× / 0.75× speed (6 s). Randomized cycles alternate acceleration and other effects.
 - English and Spanish UI.
 - Package: `io.github.usertion.brickburrow`.
 
@@ -24,7 +25,7 @@ Use Godot 4.3 stable with its matching export templates, Java 17 and the Android
 
 ## Español
 
-BrickBurrow es un rompeladrillos libre para Android. Mantén pulsada la zona táctil bajo la pala y arrastra para moverla; al soltar, la partida se pausa. La pala superior automática cambia de color cada 1,4 segundos y activa el efecto correspondiente cuando la bola impacta en ella. Sin premios que caigan. Tres niveles introductorios y el laberinto orbital original en el nivel 4. Sonido y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
+BrickBurrow es un rompeladrillos libre para Android. Mantén pulsada la zona táctil bajo la pala y arrastra para moverla; al soltar, la partida se pausa. La pala superior automática cambia de color cada 1,4 segundos y activa el efecto correspondiente cuando la bola impacta en ella. Sin premios que caigan. Tres laberintos compactos de dificultad progresiva y el laberinto orbital original en el nivel 4. Efectos: rebote direccional (3 s), cuchillo (4 s), aceleraciones 1,50× / 1,75× / 2× / 2,25× (4 s) y ralentizaciones 0,50× / 0,75× (6 s). Orden aleatorio alternando aceleradores con otros efectos. Sonido y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
 
 Para probarlo, descarga el artefacto de una compilación correcta en [Actions](https://github.com/usertion/BrickBurrow/actions), descomprímelo e instala el APK. Es una versión alfa de pruebas; todavía no está validada en dispositivos reales. La firma de depuración puede cambiar entre compilaciones, por lo que quizá debas desinstalar la anterior.
 
