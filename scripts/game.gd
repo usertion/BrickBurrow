@@ -1,19 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends Node2D
-const W := 540.0
-const H := 840.0
+var W := 540.0
+var H := 840.0
 const COLS := 42
 const ROWS := 40
 const TILE := 12.0
-const GRID := Vector2(18, 102)
+var GRID := Vector2(18, 150)
 const R := 4.0
-const PY := 748.0
+var PY := 778.0
 const PW := 108.0
+const PH := 18.0
+const TOP_Y := 110.0
+const TOP_W := 92.0
+const CEILING := 90.0
+const DROP_SPEED := 155.0
+const EFFECT_COLORS := [Color("63c7f5"), Color("f6ce68"), Color("8bd8a3"), Color("56c8ae"), Color("ee9b56"), Color("ef6674")]
+const EFFECT_LABELS := ["↔", "»", "×2", "×4", "×8", "×16"]
 const INK := Color("edf4f6")
 const MUTED := Color("a6c1cb")
 const MODE := Rect2(18, 15, 116, 34)
-const PAUSE := Rect2(326, 15, 92, 34)
-const LANG := Rect2(430, 15, 92, 34)
+var SOUND := Rect2(326, 15, 92, 34)
+var LANG := Rect2(430, 15, 92, 34)
 var cells := PackedInt32Array()
 var rng := RandomNumberGenerator.new()
 var ball := Vector2.ZERO
@@ -28,19 +35,91 @@ var best := 0
 var spanish := false
 var relaxed := false
 var state := "ready"
-var paused := false
+var holding := false
+var mouse_held := false
+var keyboard_held := false
+var top_phase := 0.0
+var top_x := 270.0
+var effect := -1
+var effect_left := 0.0
+var drops: Array[Dictionary] = []
+var sound_on := true
+var sounds: Array[AudioStreamWAV] = []
+var voices: Array[AudioStreamPlayer] = []
+var next_voice := 0
+var hit_cooldown := 0.0
 var speed := 425.0
 var settings := ConfigFile.new()
 var finger := -1
 
 func _ready() -> void:
 	rng.randomize()
+	update_layout()
+	get_viewport().size_changed.connect(update_layout)
+	setup_audio()
 	spanish = OS.get_locale_language() == "es"
 	if settings.load("user://settings.cfg") == OK:
 		spanish = bool(settings.get_value("game", "spanish", spanish))
 		relaxed = bool(settings.get_value("game", "relaxed", false))
 		best = int(settings.get_value("game", "best", 0))
+		sound_on = bool(settings.get_value("game", "sound", true))
 	new_game()
+
+func update_layout() -> void:
+	var size := get_viewport_rect().size
+	if size.x < 1.0 or size.y < 1.0:
+		return
+	var old_grid := GRID
+	W = maxf(540.0, size.x)
+	H = maxf(840.0, size.y)
+	PY = H - 62.0
+	GRID = Vector2((W - COLS * TILE) / 2.0, maxf(150.0, (TOP_Y + PH + PY - ROWS * TILE) / 2.0))
+	SOUND.position.x = W - 214.0
+	LANG.position.x = W - 110.0
+	paddle = clampf(paddle, PW / 2.0, W - PW / 2.0)
+	top_x = clampf(top_x, TOP_W / 2.0, W - TOP_W / 2.0)
+	if state == "ready":
+		ball = Vector2(paddle, PY - R - 2.0)
+	else:
+		ball += GRID - old_grid
+		ball = ball.clamp(Vector2(R, CEILING + R), Vector2(W - R, PY - R))
+
+func tone(freq: float, end_freq: float, duration: float, gain: float) -> AudioStreamWAV:
+	var rate := 22050
+	var frames := int(duration * rate)
+	var bytes := PackedByteArray()
+	bytes.resize(frames * 2)
+	var phase := 0.0
+	for i in range(frames):
+		var t := float(i) / float(frames)
+		phase += TAU * lerpf(freq, end_freq, t) / float(rate)
+		var env := minf(1.0, t * 35.0) * pow(1.0 - t, 2.0)
+		var sample := int(sin(phase) * env * gain * 32767.0)
+		bytes.encode_s16(i * 2, sample)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = bytes
+	return wav
+
+func setup_audio() -> void:
+	sounds = [tone(650, 400, 0.055, 0.24), tone(290, 420, 0.085, 0.25), tone(500, 1400, 0.18, 0.3), tone(240, 85, 0.25, 0.3), tone(520, 1040, 0.32, 0.28)]
+	for i in range(8):
+		var player := AudioStreamPlayer.new()
+		add_child(player)
+		voices.append(player)
+
+func play_sound(kind: int) -> void:
+	if not sound_on or voices.is_empty():
+		return
+	if kind == 0:
+		if hit_cooldown > 0.0:
+			return
+		hit_cooldown = 0.045
+	var player := voices[next_voice]
+	next_voice = (next_voice + 1) % voices.size()
+	player.stream = sounds[kind]
+	player.play()
 
 func tr2(en: String, es: String) -> String:
 	return es if spanish else en
@@ -49,13 +128,14 @@ func save_settings() -> void:
 	settings.set_value("game", "spanish", spanish)
 	settings.set_value("game", "relaxed", relaxed)
 	settings.set_value("game", "best", best)
+	settings.set_value("game", "sound", sound_on)
 	settings.save("user://settings.cfg")
 
 func new_game() -> void:
 	score = 0
 	level = 1
 	lives = 5
-	paused = false
+	holding = false
 	new_level()
 
 func new_level() -> void:
@@ -81,12 +161,17 @@ func new_level() -> void:
 				cells[y * COLS + x] = 3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + level)) > 0.94 else 1)
 				remaining += 1
 	initial = remaining
+	top_phase = 0.0
+	top_x = TOP_W / 2.0
 	speed = minf(425.0 + (level - 1) * 22.0, 670.0)
 	reset_ball()
 
 func reset_ball() -> void:
 	ball = Vector2(paddle, PY - R - 2.0)
 	velocity = Vector2.ZERO
+	drops.clear()
+	effect = -1
+	effect_left = 0.0
 	state = "ready"
 
 func launch() -> void:
@@ -104,66 +189,148 @@ func move_paddle(x: float) -> void:
 	if state == "ready":
 		ball.x = paddle
 
-func pointer_down(p: Vector2) -> void:
+func pointer_down(p: Vector2) -> bool:
 	if LANG.has_point(p):
 		spanish = not spanish
+		save_settings()
+	elif SOUND.has_point(p):
+		sound_on = not sound_on
 		save_settings()
 	elif MODE.has_point(p):
 		relaxed = not relaxed
 		save_settings()
 		new_game()
-	elif PAUSE.has_point(p):
-		if state == "playing" or state == "ready":
-			paused = not paused
-	elif paused:
-		paused = false
-	else:
+	elif p.y >= PY - 125.0:
 		move_paddle(p.x)
+		if state == "over" or state == "cleared":
+			launch()
+		holding = true
 		launch()
+		return true
+	return false
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		if event.pressed and finger == -1:
-			finger = event.index
-			pointer_down(event.position)
+			if pointer_down(event.position):
+				finger = event.index
 		elif not event.pressed and finger == event.index:
 			finger = -1
+			holding = false
 	elif event is InputEventScreenDrag:
-		if event.index == finger and not paused:
+		if event.index == finger and holding:
 			move_paddle(event.position.x)
 	elif event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-			pointer_down(event.position)
-	elif event is InputEventMouseMotion:
-		if not paused:
-			move_paddle(event.position.x)
-	elif event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_SPACE:
-			if paused:
-				paused = false
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				mouse_held = pointer_down(event.position)
 			else:
+				mouse_held = false
+				holding = false
+	elif event is InputEventMouseMotion:
+		if mouse_held:
+			move_paddle(event.position.x)
+	elif event is InputEventKey and event.keycode == KEY_SPACE and not event.echo:
+		keyboard_held = event.pressed
+		holding = keyboard_held
+		if holding:
+			if state == "over" or state == "cleared":
 				launch()
-		elif event.keycode == KEY_P:
-			paused = not paused
+			launch()
+
+func multiplier() -> float:
+	return pow(2.0, float(effect - 1)) if effect >= 2 else 1.0
+
+func activate(kind: int) -> void:
+	effect = kind
+	effect_left = 3.0 if kind == 0 else 2.0
+	if velocity.length_squared() > 0.0:
+		velocity = velocity.normalized() * speed * multiplier()
+	play_sound(2)
+
+func advance_extras(dt: float) -> void:
+	top_phase += dt * 155.0
+	var span := W - TOP_W
+	top_x = TOP_W / 2.0 + pingpong(top_phase, span)
+	hit_cooldown = maxf(0.0, hit_cooldown - dt)
+	if effect_left > 0.0:
+		effect_left = maxf(0.0, effect_left - dt)
+		if effect_left == 0.0:
+			effect = -1
+			if velocity.length_squared() > 0.0:
+				velocity = velocity.normalized() * speed
+	for i in range(drops.size() - 1, -1, -1):
+		var item := drops[i]
+		var p: Vector2 = item["pos"]
+		var old_y := p.y
+		p.y += DROP_SPEED * dt
+		item["pos"] = p
+		if old_y - 10.0 <= PY + PH and p.y + 10.0 >= PY and absf(p.x - paddle) <= PW / 2.0 + 14.0:
+			activate(int(item["kind"]))
+			drops.remove_at(i)
+		elif p.y > H + 20.0:
+			drops.remove_at(i)
+
+func damage(i: int, p: Vector2, piercing: bool) -> void:
+	cells[i] = 0 if piercing else cells[i] - 1
+	score += 10
+	best = maxi(best, score)
+	play_sound(0)
+	if cells[i] == 0:
+		remaining -= 1
+		if drops.size() < 5 and rng.randf() < 0.035:
+			var roll := rng.randf()
+			var kind := 0
+			if roll < 0.24:
+				kind = 0
+			elif roll < 0.48:
+				kind = 1
+			elif roll < 0.70:
+				kind = 2
+			elif roll < 0.85:
+				kind = 3
+			elif roll < 0.95:
+				kind = 4
+			else:
+				kind = 5
+			drops.append({"pos": p, "kind": kind})
 
 func step(dt: float) -> void:
 	var old := ball
 	ball += velocity * dt
-	if ball.x < R:
-		ball.x = R
-		velocity.x = absf(velocity.x)
-	elif ball.x > W - R:
-		ball.x = W - R
-		velocity.x = -absf(velocity.x)
-	if ball.y < R:
-		ball.y = R
-		velocity.y = absf(velocity.y)
+	var piercing := effect == 1
+	if piercing:
+		if ball.x < -R:
+			ball.x += W + 2.0 * R
+		elif ball.x > W + R:
+			ball.x -= W + 2.0 * R
+		if ball.y < CEILING:
+			ball.y = PY - R - 2.0
+	else:
+		if ball.x < R:
+			ball.x = R
+			velocity.x = absf(velocity.x)
+		elif ball.x > W - R:
+			ball.x = W - R
+			velocity.x = -absf(velocity.x)
+		if velocity.y < 0.0 and old.y - R >= TOP_Y + PH and ball.y - R <= TOP_Y + PH and absf(ball.x - top_x) <= TOP_W / 2.0 + R:
+			ball.y = TOP_Y + PH + R + 0.1
+			if effect == 0:
+				var upper_angle := clampf((ball.x - top_x) / (TOP_W / 2.0), -1.0, 1.0) * 1.18
+				velocity = Vector2(sin(upper_angle), cos(upper_angle)) * speed * multiplier()
+			else:
+				velocity.y = absf(velocity.y)
+			play_sound(1)
+		if ball.y < CEILING + R:
+			ball.y = CEILING + R
+			velocity.y = absf(velocity.y)
 	if velocity.y > 0.0 and old.y + R <= PY and ball.y + R >= PY and absf(ball.x - paddle) <= PW / 2.0 + R:
 		var angle := clampf((ball.x - paddle) / (PW / 2.0), -1.0, 1.0) * 1.18
 		if absf(angle) < 0.1:
 			angle = -0.1 if angle < 0 else 0.1
-		velocity = Vector2(sin(angle), -cos(angle)) * speed
+		velocity = Vector2(sin(angle), -cos(angle)) * speed * multiplier()
 		ball.y = PY - R - 0.1
+		play_sound(1)
 	var lo := Vector2i(((ball - Vector2.ONE * R - GRID) / TILE).floor())
 	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
 	var hit := false
@@ -179,11 +346,9 @@ func step(dt: float) -> void:
 			var nearest := ball.clamp(rect.position, rect.end)
 			if ball.distance_squared_to(nearest) > R * R:
 				continue
-			cells[i] -= 1
-			score += 10
-			best = maxi(best, score)
-			if cells[i] == 0:
-				remaining -= 1
+			damage(i, rect.get_center(), piercing)
+			if piercing:
+				continue
 			if old.x + R <= rect.position.x or old.x - R >= rect.end.x:
 				velocity.x = -velocity.x
 			elif old.y + R <= rect.position.y or old.y - R >= rect.end.y:
@@ -197,8 +362,10 @@ func step(dt: float) -> void:
 			break
 	if remaining == 0:
 		state = "cleared"
+		play_sound(4)
 		save_settings()
 	elif ball.y > H + R:
+		play_sound(3)
 		if not relaxed:
 			lives -= 1
 		if lives <= 0:
@@ -208,8 +375,11 @@ func step(dt: float) -> void:
 			reset_ball()
 
 func _physics_process(delta: float) -> void:
-	if not paused and state == "playing":
-		var n := maxi(1, ceili(speed * delta / 2.0))
+	if holding and state == "playing":
+		advance_extras(delta)
+		if keyboard_held:
+			move_paddle(paddle + Input.get_axis("ui_left", "ui_right") * 420.0 * delta)
+		var n := maxi(1, ceili(velocity.length() * delta / 1.8))
 		for j in range(n):
 			step(delta / n)
 			if state != "playing":
@@ -217,9 +387,10 @@ func _physics_process(delta: float) -> void:
 	queue_redraw()
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED:
-		if state == "playing":
-			paused = true
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		holding = false
+		mouse_held = false
+		keyboard_held = false
 		finger = -1
 		save_settings()
 
@@ -240,13 +411,13 @@ func _draw() -> void:
 	if cells.size() != COLS * ROWS:
 		return
 	pill(MODE, tr2("Relax", "Relajado") if relaxed else tr2("Classic", "Clásico"))
-	pill(PAUSE, tr2("Resume", "Seguir") if paused else tr2("Pause", "Pausa"))
+	pill(SOUND, tr2("Sound", "Sonido") if sound_on else tr2("Muted", "Silencio"))
 	pill(LANG, "ES / EN")
 	label_at("BrickBurrow", Vector2(144, 37), 19)
 	label_at(tr2("Level", "Nivel") + " %d" % level, Vector2(18, 74), 17)
 	label_at(tr2("Score", "Puntos") + " %d" % score, Vector2(130, 74), 17)
 	label_at(tr2("Best", "Récord") + " %d" % best, Vector2(280, 74), 15, MUTED)
-	label_at("∞" if relaxed else tr2("Lives", "Vidas") + " %d" % lives, Vector2(445, 74), 16, MUTED)
+	label_at("∞" if relaxed else tr2("Lives", "Vidas") + " %d" % lives, Vector2(W - 95.0, 74), 16, MUTED)
 	for y in range(ROWS):
 		for x in range(COLS):
 			var value := cells[y * COLS + x]
@@ -257,19 +428,34 @@ func _draw() -> void:
 			var p := GRID + Vector2(x, y) * TILE
 			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), color)
 	var progress := 1.0 - float(remaining) / maxf(1.0, float(initial))
-	draw_rect(Rect2(18, 595, 504, 3), Color("25313c"))
-	draw_rect(Rect2(18, 595, 504 * clampf(progress, 0.0, 1.0), 3), Color("46988b"))
-	centered(tr2("Bricks left: ", "Ladrillos restantes: ") + str(remaining), 620, 14, MUTED)
-	draw_rect(Rect2(paddle - PW / 2.0, PY, PW, 9), Color("fa987a"))
-	draw_circle(ball, R, Color("fff7e2"))
-	if paused or state != "playing":
-		draw_rect(Rect2(65, 646, 410, 69), Color("10171e"))
-		var message := tr2("Tap to launch", "Toca para lanzar")
-		if paused:
-			message = tr2("Paused — tap to resume", "Pausa — toca para seguir")
+	draw_rect(Rect2(18, 84, W - 36.0, 3), Color("25313c"))
+	draw_rect(Rect2(18, 84, (W - 36.0) * clampf(progress, 0.0, 1.0), 3), Color("46988b"))
+	var top_color := Color("78a8c9")
+	if effect == 0:
+		top_color = EFFECT_COLORS[0]
+	elif effect == 1:
+		top_color = Color("40505c")
+	draw_rect(Rect2(top_x - TOP_W / 2.0, TOP_Y, TOP_W, PH), top_color)
+	for item in drops:
+		var p: Vector2 = item["pos"]
+		var kind: int = item["kind"]
+		draw_rect(Rect2(p - Vector2(19, 11), Vector2(38, 22)), EFFECT_COLORS[kind])
+		var text_width := ThemeDB.fallback_font.get_string_size(EFFECT_LABELS[kind], HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		label_at(EFFECT_LABELS[kind], p + Vector2(-text_width / 2.0, 5), 15, Color("10171e"))
+	draw_rect(Rect2(paddle - PW / 2.0, PY, PW, PH), Color("fa987a"))
+	if effect >= 0:
+		draw_circle(ball, R + 3.0, Color(EFFECT_COLORS[effect], 0.28))
+	draw_circle(ball, R, EFFECT_COLORS[effect] if effect >= 0 else Color("fff7e2"))
+	if effect >= 0:
+		centered(EFFECT_LABELS[effect] + "  %.1fs" % effect_left, PY - 19.0, 20, EFFECT_COLORS[effect])
+	if not holding or state != "playing":
+		draw_rect(Rect2(W / 2.0 - 205.0, PY - 107.0, 410, 64), Color("10171e"))
+		var message := tr2("Hold to launch", "Mantén pulsado para lanzar")
+		if state == "playing":
+			message = tr2("Paused — hold to resume", "Pausa — mantén para seguir")
 		elif state == "cleared":
-			message = tr2("Level cleared — tap", "Nivel superado — toca")
+			message = tr2("Level cleared — hold", "Nivel superado — mantén")
 		elif state == "over":
-			message = tr2("Game over — retry", "Fin de partida — reintentar")
-		centered(message, 686, 20)
-	centered(tr2("Drag to move · Break. Bounce. Explore.", "Arrastra para mover · Rompe. Rebota. Explora."), 808, 15, MUTED)
+			message = tr2("Game over — hold to retry", "Fin de partida — mantén")
+		centered(message, PY - 68.0, 20)
+	centered(tr2("Hold and drag · Release to pause", "Mantén y arrastra · Suelta para pausar"), H - 17.0, 15, MUTED)
