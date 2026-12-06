@@ -6,9 +6,10 @@ An Android-first, free and open-source brick breaker built with Godot 4.3. Break
 
 ## Android alpha
 
-- Portrait touch controls: tap to launch and drag to move the paddle.
+- Portrait touch controls: hold near the paddle to launch, drag to move, release to pause.
 - Classic mode (five lives) and relaxed mode (unlimited lives).
 - Procedural levels, three brick strengths, local high score.
+- Autonomous upper paddle, six falling power-ups, synthesized sound effects and immersive fullscreen.
 - English and Spanish UI.
 - Package: `io.github.usertion.brickburrow`.
 
@@ -22,7 +23,7 @@ Use Godot 4.3 stable with its matching export templates, Java 17 and the Android
 
 ## Español
 
-BrickBurrow es un rompeladrillos libre para Android. Toca para lanzar y arrastra para mover la pala. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
+BrickBurrow es un rompeladrillos libre para Android. Mantén pulsado cerca de la pala para lanzar y arrastra para moverla; al soltar, la partida se pausa. Pala superior automática, premios, sonidos y pantalla completa. Incluye modo clásico y relajado, niveles procedurales, ladrillos resistentes, récord local y textos en español e inglés. Sin publicidad ni rastreo.
 
 Para probarlo, descarga el artefacto de una compilación correcta en [Actions](https://github.com/usertion/BrickBurrow/actions), descomprímelo e instala el APK. Es una versión alfa de pruebas; todavía no está validada en dispositivos reales. La firma de depuración puede cambiar entre compilaciones, por lo que quizá debas desinstalar la anterior.
 
@@ -30,8 +31,9 @@ Para probarlo, descarga el artefacto de una compilación correcta en [Actions](h
 
 - [x] Core gameplay / Mecánica principal
 - [x] Original level generation / Generación original de niveles
-- [ ] Android device testing / Pruebas en dispositivos Android
-- [ ] Multiball, sound and effects / Multibola, sonido y efectos
+- [x] First Android device test / Primera prueba en Android (0.1.0)
+- [x] Hold-to-play, rival paddle, power-ups and sound / Control por pulsación, pala rival, premios y sonido
+- [ ] Multiball and advanced effects / Multibola y efectos avanzados
 - [ ] Stable signed releases and F-Droid / Versiones firmadas estables y F-Droid
 
 ## License / Licencia
