@@ -6,8 +6,11 @@ var COLS := 21
 var ROWS := 20
 var TILE := 24.0
 var GRID := Vector2(18, 150)
-const BASE_R := 4.0
-var R := 4.0
+const BASE_R := 8.0
+var R := 8.0
+const MAX_LIVES := 9
+const COMBO_GOAL := 50
+const VITAL_COLOR := Color("e85b79")
 var PY := 680.0
 const PW := 108.0
 const PH := 18.0
@@ -37,6 +40,9 @@ var initial := 0
 var score := 0
 var level := 1
 var lives := 5
+var combo := 0
+var life_brick := -1
+var reward_flash := 0.0
 var best := 0
 var spanish := false
 var relaxed := false
@@ -104,6 +110,7 @@ func save_game() -> void:
 	cfg.set_value("run", "data", {
 		"level": level, "score": score, "lives": lives, "state": state,
 		"cells": cells, "original": original_cells, "initial": initial,
+		"combo": combo, "life_brick": life_brick, "ball_radius_version": 2,
 		"ball": ball - GRID, "velocity": velocity, "paddle": paddle / W,
 		"top_phase": top_phase, "top_kind": top_kind, "color_elapsed": color_elapsed,
 		"effect": effect, "effect_left": effect_left, "bag": power_bag,
@@ -151,7 +158,17 @@ func load_game() -> bool:
 	initial = maxi(remaining, int(d.get("initial", remaining)))
 	score = maxi(0, int(d.get("score", 0)))
 	best = maxi(best, score)
-	lives = clampi(int(d.get("lives", 5)), 0, 5)
+	lives = clampi(int(d.get("lives", 5)), 0, MAX_LIVES)
+	combo = clampi(int(d.get("combo", 0)), 0, COMBO_GOAL - 1)
+	life_brick = int(d.get("life_brick", -1))
+	if life_brick < 0 or life_brick >= cells.size() or cells[life_brick] == 0:
+		life_brick = -1
+	reward_flash = 0.0
+	# Existing v5 saves retain their exact layout and progress.
+	if not d.has("life_brick") and remaining == initial:
+		place_vital_brick()
+		if life_brick >= 0:
+			original_cells[life_brick] = 3
 	state = str(d.get("state", "ready"))
 	if not state in ["ready", "playing", "cleared", "over"]:
 		state = "ready"
@@ -180,6 +197,12 @@ func load_game() -> bool:
 	holding = false
 	if state == "ready":
 		ball = Vector2(paddle, PY - R - 2.0)
+	elif state == "playing" and int(d.get("ball_radius_version", 1)) < 2:
+		# A wider ball might overlap a wall after restoring a pre-v0.6 save.
+		# Only relocate it if the saved position is no longer geometrically safe.
+		if overlaps_bricks(ball, R) or ball.y + R >= PY or ball.y - R <= CEILING:
+			ball = Vector2(paddle, PY - R - 2.0)
+			velocity = Vector2(0.24, -1.0).normalized() * speed * multiplier()
 	return true
 
 func update_layout() -> void:
@@ -220,7 +243,7 @@ func tone(freq: float, end_freq: float, duration: float, gain: float) -> AudioSt
 	return wav
 
 func setup_audio() -> void:
-	sounds = [tone(650, 400, 0.055, 0.24), tone(290, 420, 0.085, 0.25), tone(500, 1400, 0.18, 0.3), tone(240, 85, 0.25, 0.3), tone(520, 1040, 0.32, 0.28)]
+	sounds = [tone(650, 400, 0.055, 0.24), tone(290, 420, 0.085, 0.25), tone(500, 1400, 0.18, 0.3), tone(240, 85, 0.25, 0.3), tone(520, 1040, 0.32, 0.28), tone(750, 1800, 0.30, 0.32)]
 	for i in range(8):
 		var player := AudioStreamPlayer.new()
 		add_child(player)
@@ -252,6 +275,8 @@ func new_game() -> void:
 	score = 0
 	level = 1
 	lives = 5
+	combo = 0
+	reward_flash = 0.0
 	holding = false
 	new_level()
 
@@ -272,12 +297,12 @@ func new_level() -> void:
 			var r := Vector2(dx, dy).length()
 			var a := atan2(dy, dx)
 			var solid := absf(r - 16.0) < 3.0 or absf(r - 8.5) < 2.4 or r < 2.5
-			var gate := absf(sin(a + phase + (1.35 if r < 12.0 else 0.0))) < 0.17 and r > 3.0
+			var gate := absf(sin(a + phase + (1.35 if r < 12.0 else 0.0))) < (0.25 if level >= 6 else 0.19) and r > 3.0
 			if pattern_level % 3 == 2:
 				solid = absf(dx) + absf(dy) < 23.0 and (floori((dx + dy + 80.0) / 5.0) % 2 == 0 or absf(dx) < 1.5)
-				gate = absf(dx - dy - 3.0) < 1.8
+				gate = absf(dx - dy - 3.0) < 2.2
 			elif pattern_level % 3 == 0:
-				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > 0.12
+				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > (0.23 if level >= 6 else 0.12)
 				gate = false
 			# The former third level becomes the first, with double-sized bricks.
 			if level == 1:
@@ -288,6 +313,9 @@ func new_level() -> void:
 				cells[y * COLS + x] = 1 if level <= 5 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
 				remaining += 1
 	initial = remaining
+	combo = 0
+	reward_flash = 0.0
+	place_vital_brick()
 	original_cells = cells.duplicate()
 	top_phase = 0.0
 	top_x = TOP_W / 2.0
@@ -299,7 +327,51 @@ func new_level() -> void:
 	reset_ball()
 	save_game()
 
+func place_vital_brick() -> void:
+	life_brick = -1
+	if relaxed or level % 2 == 0:
+		return
+	var best_rank := -10000.0
+	for y in range(1, ROWS - 1):
+		for x in range(1, COLS - 1):
+			var i := y * COLS + x
+			if cells[i] <= 0:
+				continue
+			var neighbours := 0
+			for yy in range(y - 1, y + 2):
+				for xx in range(x - 1, x + 2):
+					if cells[yy * COLS + xx] > 0:
+						neighbours += 1
+			var center_distance := Vector2(float(x) - (COLS - 1) / 2.0, float(y) - (ROWS - 1) / 2.0).length()
+			var rank := float(neighbours) * 3.0 - center_distance * 0.35 + rng.randf_range(0.0, 0.3)
+			if rank > best_rank:
+				best_rank = rank
+				life_brick = i
+	if life_brick >= 0:
+		cells[life_brick] = 3
+
+func award_life() -> void:
+	if relaxed or lives >= MAX_LIVES:
+		return
+	lives += 1
+	reward_flash = 2.2
+	play_sound(5)
+
+func overlaps_bricks(pos: Vector2, radius: float) -> bool:
+	var lo := Vector2i(((pos - Vector2.ONE * radius - GRID) / TILE).floor())
+	var hi := Vector2i(((pos + Vector2.ONE * radius - GRID) / TILE).floor())
+	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
+		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
+			if cells[y * COLS + x] <= 0:
+				continue
+			var p := GRID + Vector2(x, y) * TILE
+			var rect := Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3))
+			if pos.distance_squared_to(pos.clamp(rect.position, rect.end)) < radius * radius:
+				return true
+	return false
+
 func reset_ball() -> void:
+	combo = 0
 	R = BASE_R
 	extras.clear()
 	target_paddle = paddle
@@ -463,6 +535,7 @@ func advance_extras(dt: float) -> void:
 		color_elapsed -= COLOR_PERIOD
 		next_top_kind()
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
+	reward_flash = maxf(0.0, reward_flash - dt)
 	if effect == 17:
 		paddle = move_toward(paddle, target_paddle, 210.0 * dt)
 	if effect_left > 0.0:
@@ -471,12 +544,22 @@ func advance_extras(dt: float) -> void:
 			clear_effect()
 
 func damage(i: int, piercing: bool) -> void:
+	if cells[i] <= 0:
+		return
 	cells[i] = 0 if piercing else cells[i] - 1
 	score += 10
 	best = maxi(best, score)
 	play_sound(0)
 	if cells[i] == 0:
 		remaining -= 1
+		if i == life_brick:
+			life_brick = -1
+			award_life()
+		if not relaxed:
+			combo += 1
+			if combo >= COMBO_GOAL:
+				combo -= COMBO_GOAL
+				award_life()
 
 func shockwave(x: int, y: int) -> void:
 	for yy in range(maxi(0, y - 1), mini(ROWS - 1, y + 1) + 1):
@@ -522,6 +605,7 @@ func step(dt: float) -> void:
 			ball.y = CEILING + R
 			velocity.y = absf(velocity.y)
 	if velocity.y > 0.0 and old.y + R <= PY and ball.y + R >= PY and absf(ball.x - paddle) <= paddle_width() / 2.0 + R:
+		combo = 0
 		var angle := clampf((ball.x - paddle) / (paddle_width() / 2.0), -1.0, 1.0) * 1.18
 		if effect == 15:
 			angle = clampf(angle + rng.randf_range(-0.45, 0.45), -1.18, 1.18)
@@ -534,8 +618,6 @@ func step(dt: float) -> void:
 	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
 	var hit := false
 	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
-		if hit:
-			break
 		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
 			var i := y * COLS + x
 			if cells[i] == 0:
@@ -548,7 +630,9 @@ func step(dt: float) -> void:
 			damage(i, piercing)
 			if effect == 8:
 				shockwave(x, y)
-			if piercing:
+			# One physical reflection per step, but a wide ball can strike
+			# several touching bricks at the same time.
+			if piercing or hit:
 				continue
 			if old.x + R <= rect.position.x or old.x - R >= rect.end.x:
 				velocity.x = -velocity.x
@@ -560,9 +644,9 @@ func step(dt: float) -> void:
 				velocity.y = -velocity.y
 			if effect == 15:
 				velocity = velocity.rotated(rng.randf_range(-0.22, 0.22))
-			ball = old
 			hit = true
-			break
+	if hit:
+		ball = old
 	if remaining == 0:
 		state = "cleared"
 		play_sound(4)
@@ -584,6 +668,7 @@ func step(dt: float) -> void:
 		play_sound(3)
 		if not relaxed:
 			lives -= 1
+		combo = 0
 		if lives <= 0:
 			state = "over"
 			save_settings()
@@ -675,7 +760,14 @@ func _draw() -> void:
 			var r := Vector2((x + 0.5) * TILE / 12.0 - 21.0, (y + 0.5) * TILE / 12.0 - 19.0).length()
 			var color := Color("f4ce69") if value == 3 else (Color("c88068") if value == 2 else (Color("487fa6") if r > 12.0 else Color("46988b")))
 			var p := GRID + Vector2(x, y) * TILE
-			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), color)
+			var vital := y * COLS + x == life_brick
+			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), VITAL_COLOR if vital else color)
+			if vital:
+				var mid := p + Vector2.ONE * TILE / 2.0
+				var heart_size := TILE * 0.15
+				draw_circle(mid + Vector2(-heart_size * 0.72, -heart_size * 0.45), heart_size, INK)
+				draw_circle(mid + Vector2(heart_size * 0.72, -heart_size * 0.45), heart_size, INK)
+				draw_colored_polygon(PackedVector2Array([mid + Vector2(-heart_size * 1.55, -heart_size * 0.12), mid + Vector2(heart_size * 1.55, -heart_size * 0.12), mid + Vector2(0.0, heart_size * 1.6)]), INK)
 	var progress := 1.0 - float(remaining) / maxf(1.0, float(initial))
 	draw_rect(Rect2(18, 84, W - 36.0, 3), Color("25313c"))
 	draw_rect(Rect2(18, 84, (W - 36.0) * clampf(progress, 0.0, 1.0), 3), Color("46988b"))
@@ -712,5 +804,15 @@ func _draw() -> void:
 		if state == "ready" and level >= 5 and level <= 25 and level % 2 == 1:
 			var idx := floori((level - 5) / 2.0)
 			centered(tr2("New power: " + NEW_POWER_EN[idx], "Nuevo poder: " + NEW_POWER_ES[idx]), PY - 47.0, 14, MUTED)
-	centered(tr2("HOLD + DRAG HERE", "MANTÉN Y ARRASTRA AQUÍ"), PY + 68.0, 17, MUTED)
-	centered(tr2("Release to pause", "Suelta para pausar"), PY + 94.0, 14, MUTED)
+	if not relaxed:
+		var combo_color := VITAL_COLOR if reward_flash > 0.0 else Color("8bd8a3")
+		var combo_text := tr2("Combo", "Racha") + " %d/%d" % [combo, COMBO_GOAL]
+		if reward_flash > 0.0:
+			combo_text = tr2("+1 LIFE!", "¡+1 VIDA!")
+		elif lives >= MAX_LIVES:
+			combo_text += tr2(" · MAX LIVES", " · VIDAS MÁX.")
+		centered(combo_text, PY + 48.0, 17, combo_color)
+		draw_rect(Rect2(W * 0.25, PY + 53.0, W * 0.5, 3.0), Color("344552"))
+		draw_rect(Rect2(W * 0.25, PY + 53.0, W * 0.5 * float(combo) / COMBO_GOAL, 3.0), combo_color)
+	centered(tr2("HOLD + DRAG HERE", "MANTÉN Y ARRASTRA AQUÍ"), PY + 82.0, 17, MUTED)
+	centered(tr2("Release to pause", "Suelta para pausar"), PY + 107.0, 14, MUTED)
