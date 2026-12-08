@@ -4,7 +4,14 @@
 
 An Android-first, free and open-source brick breaker built with Godot 4.3. Break through orbital mazes, diagonal structures and spirals. No ads, tracking, accounts or network permissions.
 
-## Android alpha 0.7.0 — Armoured mazes
+## Android alpha 0.8.0 — Faster endings
+
+- Split bricks (×2, ×3, rare ×5) spawn permanent extra balls up to nine in total. Temporary top-paddle multiball remains distinct; a life is lost only when every ball is lost.
+- At 95% destruction (or one remaining brick), armour weakens and can be removed with three ball impacts. It never counts towards completion.
+- Hunt steering starts with five or fewer bricks. Active play without destruction triggers a trajectory nudge at 15 seconds, extra balls at 30, four-second knife at 45, stronger hunt at 60 and, for five or fewer remaining bricks, a one-brick rescue pulse at 90. Destruction resets the timer; pauses do not advance it.
+- Split bricks, permanent balls, armour damage and stall timers persist with the session. Old saves retain their current layout.
+
+### Earlier changes (0.7.0) — Armoured mazes
 
 - Eight maze families: fortress, twin chambers, serpentine, four rooms, spine, inner fortress, citadel and switchback. Later cycles mirror the layouts.
 - Grey permanent walls, amber destructible gates and dense excavatable interiors. Walls reflect the ball, including in knife mode, and never count towards level completion or score. Shockwave cannot destroy them.
@@ -37,6 +44,8 @@ Open [GitHub Actions](https://github.com/usertion/BrickBurrow/actions), select a
 Use Godot 4.3 stable with its matching export templates, Java 17 and the Android SDK. Import `project.godot`, open the Android export preset and export with debug signing. See [Godot Android export documentation](https://docs.godotengine.org/en/4.3/tutorials/export/exporting_for_android.html).
 
 ## Español
+
+**0.8.0:** ladrillos multiplicadores ×2, ×3 y ×5 (hasta nueve bolas permanentes en total); no se pierde una vida hasta perder todas las bolas. Al destruir el 95 % del nivel (o quedar un ladrillo), el blindaje se debilita y cede tras tres impactos sin añadir objetivos. Modo caza con cinco ladrillos o menos. Ayudas tras 15/30/45/60 segundos sin destruir: ajuste de trayectoria, bolas de refuerzo, cuchillo y caza intensa; a los 90 segundos, con cinco ladrillos o menos, pulso que elimina un ladrillo. El contador solo avanza jugando. Guardado compatible con la partida anterior.
 
 **0.7.0:** ocho familias de laberintos blindados: fortaleza, cámaras gemelas, serpentina, cuatro cámaras, espina, fortaleza interior, ciudadela y zigzag. Muros grises irrompibles y puertas ámbar rompibles. Los muros no puntúan ni cuentan para terminar el nivel y resisten al cuchillo y la onda expansiva. Los niveles guardados conservan su diseño anterior hasta pasar al siguiente. Pruebas automáticas de conectividad y resistencia de los muros antes de exportar el APK.
 
