@@ -15,6 +15,8 @@ const WALL := -1
 const WALL_COLOR := Color("63717d")
 const WALL_EDGE := Color("93a2ad")
 const DOOR_COLOR := Color("e6ad68")
+const MAX_BALLS := 9
+const SPLIT_COLORS := {2: Color("78b9e8"), 3: Color("b299ee"), 5: Color("f6ce68")}
 var PY := 680.0
 const PW := 108.0
 const PH := 18.0
@@ -63,6 +65,16 @@ var color_elapsed := 0.0
 var power_bag: Array[int] = []
 var original_cells := PackedInt32Array()
 var door_cells := PackedInt32Array()
+var split_bricks: Dictionary = {}
+var wall_hits: Dictionary = {}
+var weakened := false
+var stalled := 0.0
+var rescue_knife := 0.0
+var hunt_index := -1
+var pending_split := 0
+var assist_flash := 0.0
+var assist_en := ""
+var assist_es := ""
 var wall_sound_cooldown := 0.0
 var extras: Array[Dictionary] = []
 var auxiliary := false
@@ -117,11 +129,12 @@ func save_game() -> void:
 		"level": level, "score": score, "lives": lives, "state": state,
 		"cells": cells, "original": original_cells, "initial": initial,
 		"combo": combo, "life_brick": life_brick, "ball_radius_version": 2,
-		"doors": door_cells,
+		"doors": door_cells, "split_bricks": split_bricks, "wall_hits": wall_hits,
+		"weakened": weakened, "stalled": stalled, "rescue_knife": rescue_knife,
 		"ball": ball - GRID, "velocity": velocity, "paddle": paddle / W,
 		"top_phase": top_phase, "top_kind": top_kind, "color_elapsed": color_elapsed,
 		"effect": effect, "effect_left": effect_left, "bag": power_bag,
-		"extras": extras.map(func(item: Dictionary) -> Dictionary: return {"pos": item["pos"] - GRID, "vel": item["vel"]})
+		"extras": extras.map(func(item: Dictionary) -> Dictionary: return {"pos": item["pos"] - GRID, "vel": item["vel"], "temporary": item.get("temporary", true)})
 	})
 	var path := save_path()
 	var tmp := path + ".tmp"
@@ -169,6 +182,27 @@ func load_game() -> bool:
 		if value > 0:
 			remaining += 1
 	initial = maxi(remaining, int(d.get("initial", remaining)))
+	split_bricks.clear()
+	wall_hits.clear()
+	var saved_split: Variant = d.get("split_bricks", {})
+	if saved_split is Dictionary:
+		for key in saved_split:
+			var idx := int(key)
+			var factor := int(saved_split[key])
+			if idx >= 0 and idx < cells.size() and cells[idx] > 0 and factor in [2, 3, 5]:
+				split_bricks[idx] = factor
+	var saved_hits: Variant = d.get("wall_hits", {})
+	if saved_hits is Dictionary:
+		for key in saved_hits:
+			var idx := int(key)
+			if idx >= 0 and idx < cells.size() and cells[idx] == WALL:
+				wall_hits[idx] = clampi(int(saved_hits[key]), 0, 2)
+	weakened = bool(d.get("weakened", false))
+	stalled = clampf(float(d.get("stalled", 0.0)), 0.0, 90.0)
+	rescue_knife = clampf(float(d.get("rescue_knife", 0.0)), 0.0, 4.0)
+	pending_split = 0
+	hunt_index = -1
+	assist_flash = 0.0
 	score = maxi(0, int(d.get("score", 0)))
 	best = maxi(best, score)
 	lives = clampi(int(d.get("lives", 5)), 0, MAX_LIVES)
@@ -204,9 +238,10 @@ func load_game() -> bool:
 		if int(kind) >= 0 and int(kind) < power_count():
 			power_bag.append(int(kind))
 	extras.clear()
-	if effect == 10:
-		for item in d.get("extras", []):
-			extras.append({"pos": Vector2(item["pos"]) + GRID, "vel": Vector2(item["vel"])})
+	for item in d.get("extras", []):
+		var temporary := bool(item.get("temporary", true))
+		if extras.size() < MAX_BALLS - 1 and (not temporary or effect == 10):
+			extras.append({"pos": Vector2(item["pos"]) + GRID, "vel": Vector2(item["vel"]), "temporary": temporary})
 	holding = false
 	if state == "ready":
 		ball = Vector2(paddle, PY - R - 2.0)
@@ -421,6 +456,14 @@ func new_level() -> void:
 	combo = 0
 	reward_flash = 0.0
 	place_vital_brick()
+	place_split_bricks()
+	wall_hits.clear()
+	weakened = false
+	stalled = 0.0
+	rescue_knife = 0.0
+	hunt_index = -1
+	pending_split = 0
+	assist_flash = 0.0
 	original_cells = cells.duplicate()
 	top_phase = 0.0
 	top_x = TOP_W / 2.0
@@ -431,6 +474,100 @@ func new_level() -> void:
 	speed = minf(370.0 + (level - 1) * 18.0, 670.0)
 	reset_ball()
 	save_game()
+
+func place_split_bricks() -> void:
+	split_bricks.clear()
+	var candidates: Array[int] = []
+	for i in range(cells.size()):
+		if cells[i] > 0 and i != life_brick and not door_cells.has(i):
+			candidates.append(i)
+	candidates.shuffle()
+	var count := mini(candidates.size(), clampi(ceili(float(remaining) / 40.0), 2, 8))
+	for j in range(count):
+		var roll := rng.randf()
+		split_bricks[candidates[j]] = 2 if roll < 0.65 else (3 if roll < 0.95 else 5)
+		cells[candidates[j]] = 1
+
+func notify_assist(en: String, es: String) -> void:
+	assist_en = en
+	assist_es = es
+	assist_flash = 2.8
+
+func spawn_balls(count: int, temporary: bool) -> void:
+	var available := mini(count, MAX_BALLS - 1 - extras.size())
+	if available <= 0:
+		return
+	var direction := velocity.normalized()
+	if direction == Vector2.ZERO:
+		direction = Vector2.UP
+	for j in range(available):
+		var angle := (0.32 + float(j / 2) * 0.22) * (1.0 if j % 2 == 0 else -1.0)
+		extras.append({"pos": ball, "vel": direction.rotated(angle) * speed * multiplier(), "temporary": temporary})
+	play_sound(2)
+
+func flush_splits() -> void:
+	if pending_split <= 0:
+		return
+	var count := pending_split
+	pending_split = 0
+	spawn_balls(count, false)
+
+func nearest_remaining() -> int:
+	var chosen := -1
+	var distance := INF
+	for i in range(cells.size()):
+		if cells[i] <= 0:
+			continue
+		var p := GRID + Vector2(i % COLS, floori(float(i) / COLS)) * TILE + Vector2.ONE * TILE / 2.0
+		var d := ball.distance_squared_to(p)
+		if d < distance:
+			distance = d
+			chosen = i
+	return chosen
+
+func advance_assistance(dt: float) -> void:
+	assist_flash = maxf(0.0, assist_flash - dt)
+	rescue_knife = maxf(0.0, rescue_knife - dt)
+	if remaining <= 0:
+		return
+	if not weakened and remaining <= maxi(1, floori(float(initial) * 0.05)):
+		weakened = true
+		notify_assist("Armour weakened", "Blindaje debilitado")
+	var before := stalled
+	stalled += dt
+	if before < 15.0 and stalled >= 15.0:
+		velocity = velocity.rotated(0.18 if rng.randf() < 0.5 else -0.18)
+		notify_assist("Trajectory adjusted", "Trayectoria ajustada")
+	if before < 30.0 and stalled >= 30.0:
+		spawn_balls(2, false)
+		notify_assist("Extra balls", "Bolas de refuerzo")
+	if before < 45.0 and stalled >= 45.0:
+		rescue_knife = 4.0
+		notify_assist("Rescue knife", "Cuchillo de rescate")
+	if before < 60.0 and stalled >= 60.0:
+		notify_assist("Hunt mode", "Modo caza")
+	hunt_index = nearest_remaining() if remaining <= 5 or stalled >= 60.0 else -1
+	# Last resort: one remote hit on a remaining brick after a prolonged
+	# drought, never an automatic level skip or a new required wall.
+	if stalled >= 90.0:
+		var target := nearest_remaining()
+		if target >= 0:
+			damage(target, true)
+			notify_assist("Rescue pulse", "Pulso de rescate")
+			flush_splits()
+
+func steer_hunt(dt: float) -> void:
+	if hunt_index < 0 or hunt_index >= cells.size() or cells[hunt_index] <= 0:
+		return
+	var target := GRID + Vector2(hunt_index % COLS, floori(float(hunt_index) / COLS)) * TILE + Vector2.ONE * TILE / 2.0
+	var desired := target - ball
+	if desired.length_squared() < 1.0 or velocity.length_squared() < 1.0:
+		return
+	# Avoid steering the ball away from the player just before a catch.
+	if ball.y > PY - 70.0 and velocity.y > 0.0:
+		return
+	var turn := 1.7 if stalled >= 60.0 else 0.42
+	velocity = velocity.rotated(clampf(velocity.angle_to(desired), -turn * dt, turn * dt))
 
 func place_vital_brick() -> void:
 	life_brick = -1
@@ -476,6 +613,7 @@ func overlaps_bricks(pos: Vector2, radius: float) -> bool:
 	return false
 
 func reset_ball() -> void:
+	pending_split = 0
 	combo = 0
 	R = BASE_R
 	extras.clear()
@@ -595,7 +733,12 @@ func clear_effect() -> void:
 	effect = -1
 	effect_left = 0.0
 	R = BASE_R
-	extras.clear()
+	for i in range(extras.size() - 1, -1, -1):
+		if bool(extras[i].get("temporary", true)):
+			extras.remove_at(i)
+		else:
+			var v: Vector2 = extras[i]["vel"]
+			extras[i]["vel"] = v.normalized() * speed
 	target_paddle = paddle
 	paddle = clampf(paddle, PW / 2.0, W - PW / 2.0)
 	if velocity.length_squared() > 0.0:
@@ -623,12 +766,14 @@ func activate(kind: int) -> void:
 		R = BASE_R * 3.0
 		ball.y = maxf(ball.y, TOP_Y + PH + R + 0.1)
 	elif kind == 10:
-		for angle in [-0.38, 0.38]:
-			extras.append({"pos": ball, "vel": velocity.rotated(angle)})
+		spawn_balls(2, true)
 	elif kind == 18:
 		regenerate()
 	if velocity.length_squared() > 0.0:
 		velocity = velocity.normalized() * speed * multiplier()
+	for item in extras:
+		var v: Vector2 = item["vel"]
+		item["vel"] = v.normalized() * speed * multiplier()
 	play_sound(2)
 
 func advance_extras(dt: float) -> void:
@@ -658,6 +803,10 @@ func damage(i: int, piercing: bool) -> void:
 	play_sound(0)
 	if cells[i] == 0:
 		remaining -= 1
+		stalled = 0.0
+		if split_bricks.has(i):
+			pending_split += int(split_bricks[i]) - 1
+			split_bricks.erase(i)
 		if i == life_brick:
 			life_brick = -1
 			award_life()
@@ -680,6 +829,7 @@ func bounce_wall(old: Vector2) -> bool:
 	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
 	var strongest := 0.0
 	var normal := Vector2.ZERO
+	var wall_index := -1
 	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
 		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
 			if cells[y * COLS + x] != WALL:
@@ -696,22 +846,31 @@ func bounce_wall(old: Vector2) -> bool:
 			if approach > strongest:
 				strongest = approach
 				normal = n
+				wall_index = y * COLS + x
 	if strongest <= 0.0:
 		return false
 	velocity = velocity.bounce(normal)
 	ball = old
+	if weakened and wall_index >= 0:
+		var hits := int(wall_hits.get(wall_index, 0)) + 1
+		if hits >= 3:
+			cells[wall_index] = 0
+			wall_hits.erase(wall_index)
+		else:
+			wall_hits[wall_index] = hits
 	if wall_sound_cooldown <= 0.0:
 		play_sound(6)
 		wall_sound_cooldown = 0.07
 	return true
 
 func step(dt: float) -> void:
+	steer_hunt(dt)
 	if effect == 14 and velocity.y > 0.0 and ball.y > PY - 200.0:
 		velocity.x += clampf((paddle - ball.x) * 5.0, -600.0, 600.0) * dt
 		velocity = velocity.normalized() * speed * multiplier()
 	var old := ball
 	ball += velocity * dt
-	var piercing := effect == 1
+	var piercing := effect == 1 or rescue_knife > 0.0
 	if piercing:
 		if ball.x < -R:
 			ball.x += W + 2.0 * R
@@ -785,6 +944,7 @@ func step(dt: float) -> void:
 			hit = true
 	if hit:
 		ball = old
+	flush_splits()
 	if remaining == 0:
 		state = "cleared"
 		play_sound(4)
@@ -821,6 +981,7 @@ func advance_secondary(delta: float) -> void:
 	var main_vel := velocity
 	auxiliary = true
 	for i in range(extras.size() - 1, -1, -1):
+		var temporary := bool(extras[i].get("temporary", true))
 		ball = extras[i]["pos"]
 		velocity = extras[i]["vel"]
 		aux_lost = false
@@ -832,7 +993,7 @@ func advance_secondary(delta: float) -> void:
 		if aux_lost:
 			extras.remove_at(i)
 		else:
-			extras[i] = {"pos": ball, "vel": velocity}
+			extras[i] = {"pos": ball, "vel": velocity, "temporary": temporary}
 		if state != "playing":
 			break
 	ball = main_pos
@@ -842,6 +1003,7 @@ func advance_secondary(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if holding and state == "playing":
 		advance_extras(delta)
+		advance_assistance(delta)
 		if keyboard_held:
 			move_paddle(paddle + Input.get_axis("ui_left", "ui_right") * 420.0 * delta)
 		# Recompute step size after every collision: a top hit may change speed instantly.
@@ -900,13 +1062,25 @@ func _draw() -> void:
 			var p := GRID + Vector2(x, y) * TILE
 			var idx := y * COLS + x
 			if value == WALL:
-				draw_rect(Rect2(p, Vector2.ONE * TILE), WALL_COLOR)
+				draw_rect(Rect2(p, Vector2.ONE * TILE), Color("a48465") if weakened else WALL_COLOR)
 				draw_rect(Rect2(p + Vector2.ONE, Vector2.ONE * (TILE - 2.0)), WALL_EDGE, false, 1.0)
+				if weakened:
+					var hits := int(wall_hits.get(idx, 0))
+					draw_line(p + Vector2(TILE * 0.25, 2), p + Vector2(TILE * 0.65, TILE * 0.5), Color("42342e"), 1.0)
+					if hits > 0:
+						draw_line(p + Vector2(TILE * 0.65, TILE * 0.5), p + Vector2(TILE * 0.35, TILE - 2), Color("42342e"), 1.0)
 				continue
 			if door_cells.has(idx):
 				color = DOOR_COLOR
 			var vital := idx == life_brick
+			if split_bricks.has(idx):
+				color = SPLIT_COLORS[int(split_bricks[idx])]
 			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), VITAL_COLOR if vital else color)
+			if split_bricks.has(idx):
+				var tag_split := "×%d" % int(split_bricks[idx])
+				var font_size := maxi(8, floori(TILE * 0.48))
+				var tw := ThemeDB.fallback_font.get_string_size(tag_split, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+				label_at(tag_split, p + Vector2((TILE - tw) / 2.0, TILE * 0.72), font_size, Color("10171e"))
 			if vital:
 				var mid := p + Vector2.ONE * TILE / 2.0
 				var heart_size := TILE * 0.15
@@ -933,7 +1107,19 @@ func _draw() -> void:
 			draw_circle(ball, R + 3.0, Color(EFFECT_COLORS[effect], 0.28))
 		draw_circle(ball, R, EFFECT_COLORS[effect] if effect >= 0 else Color("fff7e2"))
 	for item in extras:
-		draw_circle(item["pos"], BASE_R, EFFECT_COLORS[10])
+		draw_circle(item["pos"], R, EFFECT_COLORS[10] if bool(item.get("temporary", true)) else Color("d9c6ff"))
+	if hunt_index >= 0 and hunt_index < cells.size() and cells[hunt_index] > 0:
+		var center := GRID + Vector2(hunt_index % COLS, floori(float(hunt_index) / COLS)) * TILE + Vector2.ONE * TILE / 2.0
+		draw_arc(center, TILE * 0.85, 0.0, TAU, 24, Color("f6ce68"), 1.5)
+	if holding and state == "playing":
+		var info := tr2("Bricks", "Ladrillos") + " %d  ·  " % remaining + tr2("Balls", "Bolas") + " %d" % (extras.size() + 1)
+		if assist_flash > 0.0:
+			info = tr2(assist_en, assist_es)
+		elif rescue_knife > 0.0:
+			info = tr2("Rescue knife", "Cuchillo de rescate") + " %.1fs" % rescue_knife
+		elif hunt_index >= 0:
+			info += tr2(" · HUNT", " · CAZA")
+		centered(info, PY - 46.0, 15, Color("f6ce68") if assist_flash > 0.0 else MUTED)
 	if effect >= 0:
 		centered(EFFECT_LABELS[effect] + "  %.1fs" % effect_left, PY - 19.0, 20, EFFECT_COLORS[effect])
 	if not holding or state != "playing":
