@@ -11,6 +11,10 @@ var R := 8.0
 const MAX_LIVES := 9
 const COMBO_GOAL := 50
 const VITAL_COLOR := Color("e85b79")
+const WALL := -1
+const WALL_COLOR := Color("63717d")
+const WALL_EDGE := Color("93a2ad")
+const DOOR_COLOR := Color("e6ad68")
 var PY := 680.0
 const PW := 108.0
 const PH := 18.0
@@ -58,6 +62,8 @@ var top_kind := 0
 var color_elapsed := 0.0
 var power_bag: Array[int] = []
 var original_cells := PackedInt32Array()
+var door_cells := PackedInt32Array()
+var wall_sound_cooldown := 0.0
 var extras: Array[Dictionary] = []
 var auxiliary := false
 var aux_lost := false
@@ -111,6 +117,7 @@ func save_game() -> void:
 		"level": level, "score": score, "lives": lives, "state": state,
 		"cells": cells, "original": original_cells, "initial": initial,
 		"combo": combo, "life_brick": life_brick, "ball_radius_version": 2,
+		"doors": door_cells,
 		"ball": ball - GRID, "velocity": velocity, "paddle": paddle / W,
 		"top_phase": top_phase, "top_kind": top_kind, "color_elapsed": color_elapsed,
 		"effect": effect, "effect_left": effect_left, "bag": power_bag,
@@ -151,6 +158,12 @@ func load_game() -> bool:
 	configure_grid()
 	cells = saved_cells
 	original_cells = saved_original
+	door_cells.clear()
+	var saved_doors: Variant = d.get("doors", PackedInt32Array())
+	if saved_doors is PackedInt32Array:
+		for idx in saved_doors:
+			if idx >= 0 and idx < cells.size():
+				door_cells.append(idx)
 	remaining = 0
 	for value in cells:
 		if value > 0:
@@ -161,7 +174,7 @@ func load_game() -> bool:
 	lives = clampi(int(d.get("lives", 5)), 0, MAX_LIVES)
 	combo = clampi(int(d.get("combo", 0)), 0, COMBO_GOAL - 1)
 	life_brick = int(d.get("life_brick", -1))
-	if life_brick < 0 or life_brick >= cells.size() or cells[life_brick] == 0:
+	if life_brick < 0 or life_brick >= cells.size() or cells[life_brick] <= 0:
 		life_brick = -1
 	reward_flash = 0.0
 	# Existing v5 saves retain their exact layout and progress.
@@ -243,7 +256,7 @@ func tone(freq: float, end_freq: float, duration: float, gain: float) -> AudioSt
 	return wav
 
 func setup_audio() -> void:
-	sounds = [tone(650, 400, 0.055, 0.24), tone(290, 420, 0.085, 0.25), tone(500, 1400, 0.18, 0.3), tone(240, 85, 0.25, 0.3), tone(520, 1040, 0.32, 0.28), tone(750, 1800, 0.30, 0.32)]
+	sounds = [tone(650, 400, 0.055, 0.24), tone(290, 420, 0.085, 0.25), tone(500, 1400, 0.18, 0.3), tone(240, 85, 0.25, 0.3), tone(520, 1040, 0.32, 0.28), tone(750, 1800, 0.30, 0.32), tone(180, 110, 0.075, 0.22)]
 	for i in range(8):
 		var player := AudioStreamPlayer.new()
 		add_child(player)
@@ -280,38 +293,130 @@ func new_game() -> void:
 	holding = false
 	new_level()
 
+# A macro cell is 24 world units, even after the fine grid unlocks.
+# 0 = tunnel, 1 = excavatable, 2 = gate, -1 = permanent wall.
+func macro_rect(plan: PackedInt32Array, x: int, y: int, w: int, h: int, value: int) -> void:
+	for yy in range(y, y + h):
+		for xx in range(x, x + w):
+			if xx >= 0 and xx < 21 and yy >= 0 and yy < 20:
+				plan[yy * 21 + xx] = value
+
+func shell(plan: PackedInt32Array, x: int, y: int, w: int, h: int, gates: Array[int]) -> void:
+	macro_rect(plan, x, y, w, h, 1)
+	macro_rect(plan, x, y, w, 1, WALL)
+	macro_rect(plan, x, y + h - 1, w, 1, WALL)
+	macro_rect(plan, x, y, 1, h, WALL)
+	macro_rect(plan, x + w - 1, y, 1, h, WALL)
+	for gx in gates:
+		macro_rect(plan, gx, y + h - 1, 3, 1, 2)
+		macro_rect(plan, gx, y + h - 3, 3, 2, 0)
+	var tx := x + floori(float(w - 3) / 2.0)
+	macro_rect(plan, tx, y, 3, 1, 2)
+	macro_rect(plan, tx, y + 1, 3, 2, 0)
+
+func make_maze() -> PackedInt32Array:
+	var plan := PackedInt32Array()
+	plan.resize(420)
+	plan.fill(0)
+	if level == 1:
+		shell(plan, 4, 5, 13, 10, [9])
+		macro_rect(plan, 9, 8, 3, 5, 0)
+		macro_rect(plan, 6, 9, 9, 2, 0)
+	elif level == 2:
+		shell(plan, 3, 3, 15, 13, [5, 13])
+		macro_rect(plan, 10, 4, 1, 11, WALL)
+		macro_rect(plan, 10, 8, 1, 3, 2)
+		macro_rect(plan, 5, 6, 3, 8, 0)
+		macro_rect(plan, 13, 6, 3, 8, 0)
+		macro_rect(plan, 8, 8, 2, 3, 0)
+		macro_rect(plan, 11, 8, 2, 3, 0)
+		macro_rect(plan, 9, 4, 3, 2, 0)
+	else:
+		shell(plan, 2, 2, 17, 15, [4, 14])
+		match (level - 3) % 6:
+			0: # Serpentine
+				macro_rect(plan, 3, 6, 12, 1, WALL)
+				macro_rect(plan, 6, 11, 12, 1, WALL)
+				macro_rect(plan, 12, 6, 3, 1, 2)
+				macro_rect(plan, 6, 11, 3, 1, 2)
+				macro_rect(plan, 4, 8, 12, 2, 0)
+				macro_rect(plan, 7, 13, 7, 2, 0)
+			1: # Four rooms
+				macro_rect(plan, 10, 3, 1, 13, WALL)
+				macro_rect(plan, 3, 9, 15, 1, WALL)
+				macro_rect(plan, 10, 5, 1, 3, 2)
+				macro_rect(plan, 10, 12, 1, 3, 2)
+				macro_rect(plan, 5, 9, 3, 1, 2)
+				macro_rect(plan, 13, 9, 3, 1, 2)
+				for yy in [5, 11]:
+					for xx in [5, 13]:
+						macro_rect(plan, xx, yy, 3, 3, 0)
+				macro_rect(plan, 9, 3, 3, 2, 0)
+			2: # Spine
+				macro_rect(plan, 9, 4, 3, 11, 0)
+				for yy in [5, 9, 13]:
+					macro_rect(plan, 3, yy, 5, 1, WALL)
+					macro_rect(plan, 13, yy, 5, 1, WALL)
+					macro_rect(plan, 5, yy, 3, 1, 2)
+					macro_rect(plan, 13, yy, 3, 1, 2)
+				macro_rect(plan, 7, 15, 7, 1, 0)
+			3: # Inner fortress
+				macro_rect(plan, 6, 5, 9, 9, 1)
+				macro_rect(plan, 6, 5, 9, 1, WALL)
+				macro_rect(plan, 6, 13, 9, 1, WALL)
+				macro_rect(plan, 6, 6, 1, 7, WALL)
+				macro_rect(plan, 14, 6, 1, 7, WALL)
+				macro_rect(plan, 9, 13, 3, 1, 2)
+				macro_rect(plan, 6, 8, 1, 3, 2)
+				macro_rect(plan, 9, 8, 3, 3, 0)
+			4: # Citadel
+				macro_rect(plan, 5, 4, 3, 11, 0)
+				macro_rect(plan, 13, 4, 3, 11, 0)
+				macro_rect(plan, 8, 5, 5, 1, WALL)
+				macro_rect(plan, 8, 12, 5, 1, WALL)
+				macro_rect(plan, 9, 12, 3, 1, 2)
+				macro_rect(plan, 8, 8, 1, 3, 2)
+				macro_rect(plan, 12, 8, 1, 3, 2)
+			5: # Switchback
+				macro_rect(plan, 7, 3, 1, 10, WALL)
+				macro_rect(plan, 13, 6, 1, 10, WALL)
+				macro_rect(plan, 7, 6, 1, 3, 2)
+				macro_rect(plan, 13, 10, 1, 3, 2)
+				macro_rect(plan, 9, 5, 3, 8, 0)
+				macro_rect(plan, 4, 8, 3, 3, 0)
+				macro_rect(plan, 14, 11, 3, 3, 0)
+		if floori(float(level - 3) / 6.0) % 2 == 1:
+			for yy in range(20):
+				for xx in range(10):
+					var left := yy * 21 + xx
+					var right := yy * 21 + 20 - xx
+					var swap := plan[left]
+					plan[left] = plan[right]
+					plan[right] = swap
+	return plan
+
 func new_level() -> void:
 	configure_grid()
 	cells.resize(COLS * ROWS)
 	cells.fill(0)
+	door_cells.clear()
 	remaining = 0
-	var pattern_level := maxi(1, level - 1)
-	var phase := float(pattern_level) * 0.71
+	var plan := make_maze()
+	var scale := 1 if level < 6 else 2
 	for y in range(ROWS):
 		for x in range(COLS):
-			var scale := TILE / 12.0
-			var gx := (float(x) + 0.5) * scale - 0.5
-			var gy := (float(y) + 0.5) * scale - 0.5
-			var dx := gx - 20.5
-			var dy := gy - 18.5
-			var r := Vector2(dx, dy).length()
-			var a := atan2(dy, dx)
-			var solid := absf(r - 16.0) < 3.0 or absf(r - 8.5) < 2.4 or r < 2.5
-			var gate := absf(sin(a + phase + (1.35 if r < 12.0 else 0.0))) < (0.25 if level >= 6 else 0.19) and r > 3.0
-			if pattern_level % 3 == 2:
-				solid = absf(dx) + absf(dy) < 23.0 and (floori((dx + dy + 80.0) / 5.0) % 2 == 0 or absf(dx) < 1.5)
-				gate = absf(dx - dy - 3.0) < 2.2
-			elif pattern_level % 3 == 0:
-				solid = r < 18.5 and sin(a * 4.0 + r * 0.46 + phase) > (0.23 if level >= 6 else 0.12)
-				gate = false
-			# The former third level becomes the first, with double-sized bricks.
-			if level == 1:
-				solid = gx >= 4 and gx <= 37 and gy >= 5 and gy <= 32
-				gate = (gy >= 10 and gy <= 13 and gx <= 31) or (gy >= 20 and gy <= 23 and gx >= 10) or (gx >= 18 and gx <= 21 and gy >= 13 and gy <= 20) or (gx >= 9 and gx <= 12 and gy >= 23) or (gx >= 29 and gx <= 32 and gy <= 10) or (gx >= 25 and gx <= 28 and gy >= 27)
-
-			if solid and not gate:
-				cells[y * COLS + x] = 1 if level <= 5 else (3 if r < 3.0 else (2 if absf(sin(x * 0.71 + y * 0.37 + pattern_level)) > 0.94 else 1))
+			var idx := y * COLS + x
+			var kind := plan[floori(float(y) / scale) * 21 + floori(float(x) / scale)]
+			if kind == WALL:
+				cells[idx] = WALL
+			elif kind > 0:
+				cells[idx] = 1
+				if kind == 2:
+					door_cells.append(idx)
+				elif level >= 6 and rng.randf() < minf(0.06 + (level - 6) * 0.004, 0.15):
+					cells[idx] = 2
 				remaining += 1
+
 	initial = remaining
 	combo = 0
 	reward_flash = 0.0
@@ -335,7 +440,7 @@ func place_vital_brick() -> void:
 	for y in range(1, ROWS - 1):
 		for x in range(1, COLS - 1):
 			var i := y * COLS + x
-			if cells[i] <= 0:
+			if cells[i] <= 0 or door_cells.has(i):
 				continue
 			var neighbours := 0
 			for yy in range(y - 1, y + 2):
@@ -362,10 +467,10 @@ func overlaps_bricks(pos: Vector2, radius: float) -> bool:
 	var hi := Vector2i(((pos + Vector2.ONE * radius - GRID) / TILE).floor())
 	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
 		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
-			if cells[y * COLS + x] <= 0:
+			if cells[y * COLS + x] == 0:
 				continue
 			var p := GRID + Vector2(x, y) * TILE
-			var rect := Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3))
+			var rect := Rect2(p, Vector2.ONE * TILE) if cells[y * COLS + x] == WALL else Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3))
 			if pos.distance_squared_to(pos.clamp(rect.position, rect.end)) < radius * radius:
 				return true
 	return false
@@ -535,6 +640,7 @@ func advance_extras(dt: float) -> void:
 		color_elapsed -= COLOR_PERIOD
 		next_top_kind()
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
+	wall_sound_cooldown = maxf(0.0, wall_sound_cooldown - dt)
 	reward_flash = maxf(0.0, reward_flash - dt)
 	if effect == 17:
 		paddle = move_toward(paddle, target_paddle, 210.0 * dt)
@@ -567,6 +673,37 @@ func shockwave(x: int, y: int) -> void:
 			var i := yy * COLS + xx
 			if cells[i] > 0:
 				damage(i, true)
+
+# Permanent structure has priority over normal and piercing impacts.
+func bounce_wall(old: Vector2) -> bool:
+	var lo := Vector2i(((ball - Vector2.ONE * R - GRID) / TILE).floor())
+	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
+	var strongest := 0.0
+	var normal := Vector2.ZERO
+	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
+		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
+			if cells[y * COLS + x] != WALL:
+				continue
+			var rect := Rect2(GRID + Vector2(x, y) * TILE, Vector2.ONE * TILE)
+			var offset := ball - ball.clamp(rect.position, rect.end)
+			if offset.length_squared() > R * R:
+				continue
+			var n := old - old.clamp(rect.position, rect.end)
+			if n.length_squared() < 0.0001:
+				n = offset if offset.length_squared() > 0.0001 else -velocity
+			n = n.normalized()
+			var approach := -velocity.dot(n)
+			if approach > strongest:
+				strongest = approach
+				normal = n
+	if strongest <= 0.0:
+		return false
+	velocity = velocity.bounce(normal)
+	ball = old
+	if wall_sound_cooldown <= 0.0:
+		play_sound(6)
+		wall_sound_cooldown = 0.07
+	return true
 
 func step(dt: float) -> void:
 	if effect == 14 and velocity.y > 0.0 and ball.y > PY - 200.0:
@@ -616,11 +753,12 @@ func step(dt: float) -> void:
 		play_sound(1)
 	var lo := Vector2i(((ball - Vector2.ONE * R - GRID) / TILE).floor())
 	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
+	var wall_hit := bounce_wall(old)
 	var hit := false
 	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
 		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
 			var i := y * COLS + x
-			if cells[i] == 0:
+			if cells[i] <= 0:
 				continue
 			var p := GRID + Vector2(x, y) * TILE
 			var rect := Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3))
@@ -632,7 +770,7 @@ func step(dt: float) -> void:
 				shockwave(x, y)
 			# One physical reflection per step, but a wide ball can strike
 			# several touching bricks at the same time.
-			if piercing or hit:
+			if piercing or hit or wall_hit:
 				continue
 			if old.x + R <= rect.position.x or old.x - R >= rect.end.x:
 				velocity.x = -velocity.x
@@ -760,7 +898,14 @@ func _draw() -> void:
 			var r := Vector2((x + 0.5) * TILE / 12.0 - 21.0, (y + 0.5) * TILE / 12.0 - 19.0).length()
 			var color := Color("f4ce69") if value == 3 else (Color("c88068") if value == 2 else (Color("487fa6") if r > 12.0 else Color("46988b")))
 			var p := GRID + Vector2(x, y) * TILE
-			var vital := y * COLS + x == life_brick
+			var idx := y * COLS + x
+			if value == WALL:
+				draw_rect(Rect2(p, Vector2.ONE * TILE), WALL_COLOR)
+				draw_rect(Rect2(p + Vector2.ONE, Vector2.ONE * (TILE - 2.0)), WALL_EDGE, false, 1.0)
+				continue
+			if door_cells.has(idx):
+				color = DOOR_COLOR
+			var vital := idx == life_brick
 			draw_rect(Rect2(p + Vector2.ONE * 0.65, Vector2.ONE * (TILE - 1.3)), VITAL_COLOR if vital else color)
 			if vital:
 				var mid := p + Vector2.ONE * TILE / 2.0
