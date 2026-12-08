@@ -8,6 +8,7 @@ on:
       - 'project.godot'
       - 'Main.tscn'
       - 'scripts/**'
+      - 'tests/**'
       - 'icon.svg'
       - 'export_presets.cfg'
       - '.github/workflows/android.yml'
@@ -80,6 +81,9 @@ jobs:
         run: |
           "$GODOT" --headless --path . --editor --import
           "$GODOT" --headless --path . --script res://scripts/game.gd --check-only
+      - name: Test maze topology and permanent walls
+        run: |
+          "$GODOT" --headless --path . --script res://tests/maze_test.gd
       - name: Export Android APK
         run: |
           mkdir -p build
