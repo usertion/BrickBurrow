@@ -4,7 +4,14 @@
 
 An Android-first, free and open-source brick breaker built with Godot 4.3. Break through orbital mazes, diagonal structures and spirals. No ads, tracking, accounts or network permissions.
 
-## Android alpha 0.6.0
+## Android alpha 0.7.0 — Armoured mazes
+
+- Eight maze families: fortress, twin chambers, serpentine, four rooms, spine, inner fortress, citadel and switchback. Later cycles mirror the layouts.
+- Grey permanent walls, amber destructible gates and dense excavatable interiors. Walls reflect the ball, including in knife mode, and never count towards level completion or score. Shockwave cannot destroy them.
+- Normal-size corridors and gates retain their physical widths after the fine grid unlocks. Previously saved levels keep their original layout until the next level.
+- Headless maze topology and wall-immunity checks run before APK export.
+
+### Earlier changes (0.6.0)
 
 - Double ball diameter (16 game units), with simultaneous contact damage and wider passages in newly generated fine-grid mazes.
 - Classic mode: up to nine lives. Every 50 bricks destroyed without touching the player's paddle grants an extra life; odd-numbered levels feature a three-hit vital heart brick. Piercing and shockwave powers may destroy it directly. No falling prizes.
@@ -30,6 +37,8 @@ Open [GitHub Actions](https://github.com/usertion/BrickBurrow/actions), select a
 Use Godot 4.3 stable with its matching export templates, Java 17 and the Android SDK. Import `project.godot`, open the Android export preset and export with debug signing. See [Godot Android export documentation](https://docs.godotengine.org/en/4.3/tutorials/export/exporting_for_android.html).
 
 ## Español
+
+**0.7.0:** ocho familias de laberintos blindados: fortaleza, cámaras gemelas, serpentina, cuatro cámaras, espina, fortaleza interior, ciudadela y zigzag. Muros grises irrompibles y puertas ámbar rompibles. Los muros no puntúan ni cuentan para terminar el nivel y resisten al cuchillo y la onda expansiva. Los niveles guardados conservan su diseño anterior hasta pasar al siguiente. Pruebas automáticas de conectividad y resistencia de los muros antes de exportar el APK.
 
 Desde la v0.6, bola de doble diámetro, impactos simultáneos contra ladrillos vecinos y pasadizos más anchos en nuevos laberintos de cuadrícula fina. En modo clásico: máximo de nueve vidas, una vida por cada racha de 50 ladrillos destruidos sin tocar tu pala y un ladrillo vital de tres impactos en los niveles impares (el cuchillo y la onda expansiva pueden destruirlo directamente). Se guardan también las rachas y el ladrillo vital; se mantienen las partidas v0.5 si la instalación conserva los datos.
 
