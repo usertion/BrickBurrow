@@ -68,6 +68,35 @@ func _initialize() -> void:
 		game.velocity = Vector2(0, -300)
 		game.step(0.01)
 		check(game.velocity.y > 0 and game.cells[wi] == -1, "Wall collision failed for effect %d" % power)
+	# Split bricks remain active beyond the expiry of a temporary power.
+	game.extras.clear()
+	game.split_bricks.clear()
+	game.split_bricks[0] = 3
+	game.damage(0, true)
+	game.flush_splits()
+	check(game.extras.size() == 2, "Triple brick spawns two new balls")
+	game.clear_effect()
+	check(game.extras.size() == 2, "Permanent balls survive clearing a power")
+	game.spawn_balls(20, false)
+	check(game.extras.size() == 8, "Maximum nine total balls")
+	game.extras.clear()
+	game.spawn_balls(2, true)
+	game.clear_effect()
+	check(game.extras.is_empty(), "Temporary balls expire")
+	# The original walls only weaken in the endgame; never add objectives.
+	game.weakened = true
+	game.cells[wi] = -1
+	game.wall_hits.clear()
+	game.remaining = 1
+	game.cells[0] = 1
+	for hit in range(3):
+		game.ball = p + Vector2(0, game.R + 1.0)
+		game.velocity = Vector2(0, -300)
+		game.step(0.01)
+	check(game.cells[wi] == 0 and game.remaining == 1, "Weak wall disappears without changing objective")
+	game.stalled = 89.9
+	game.advance_assistance(0.2)
+	check(game.remaining == 0 and game.stalled == 0.0, "Endgame rescue pulse clears stranded brick")
 	game.free()
 	print("Maze topology and permanent wall tests: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
