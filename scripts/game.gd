@@ -198,7 +198,7 @@ func load_game() -> bool:
 			if idx >= 0 and idx < cells.size() and cells[idx] == WALL:
 				wall_hits[idx] = clampi(int(saved_hits[key]), 0, 2)
 	weakened = bool(d.get("weakened", false))
-	stalled = clampf(float(d.get("stalled", 0.0)), 0.0, 90.0)
+	stalled = maxf(0.0, float(d.get("stalled", 0.0)))
 	rescue_knife = clampf(float(d.get("rescue_knife", 0.0)), 0.0, 4.0)
 	pending_split = 0
 	hunt_index = -1
@@ -271,6 +271,9 @@ func update_layout() -> void:
 	else:
 		ball += GRID - old_grid
 		ball = ball.clamp(Vector2(R, CEILING + R), Vector2(W - R, PY - R))
+		for item in extras:
+			var pos: Vector2 = item["pos"]
+			item["pos"] = (pos + GRID - old_grid).clamp(Vector2(R, CEILING + R), Vector2(W - R, PY - R))
 
 func tone(freq: float, end_freq: float, duration: float, gain: float) -> AudioStreamWAV:
 	var rate := 22050
@@ -501,7 +504,7 @@ func spawn_balls(count: int, temporary: bool) -> void:
 	if direction == Vector2.ZERO:
 		direction = Vector2.UP
 	for j in range(available):
-		var angle := (0.32 + float(j / 2) * 0.22) * (1.0 if j % 2 == 0 else -1.0)
+		var angle := (0.32 + floorf(float(j) / 2.0) * 0.22) * (1.0 if j % 2 == 0 else -1.0)
 		extras.append({"pos": ball, "vel": direction.rotated(angle) * speed * multiplier(), "temporary": temporary})
 	play_sound(2)
 
@@ -549,7 +552,7 @@ func advance_assistance(dt: float) -> void:
 	hunt_index = nearest_remaining() if remaining <= 5 or stalled >= 60.0 else -1
 	# Last resort: one remote hit on a remaining brick after a prolonged
 	# drought, never an automatic level skip or a new required wall.
-	if stalled >= 90.0:
+	if stalled >= 90.0 and remaining <= 5:
 		var target := nearest_remaining()
 		if target >= 0:
 			damage(target, true)
@@ -765,6 +768,10 @@ func activate(kind: int) -> void:
 	if kind == 12:
 		R = BASE_R * 3.0
 		ball.y = maxf(ball.y, TOP_Y + PH + R + 0.1)
+		for item in extras:
+			var pos: Vector2 = item["pos"]
+			if overlaps_bricks(pos, R):
+				item["pos"] = ball
 	elif kind == 10:
 		spawn_balls(2, true)
 	elif kind == 18:
