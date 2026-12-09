@@ -97,6 +97,45 @@ func _initialize() -> void:
 	game.stalled = 89.9
 	game.advance_assistance(0.2)
 	check(game.remaining == 0 and game.stalled == 0.0, "Endgame rescue pulse clears stranded brick")
+	# No timed multiplication or hidden split from the rescue pulse.
+	game.new_level()
+	game.extras.clear()
+	game.stalled = 29.9
+	game.advance_assistance(0.2)
+	check(game.extras.is_empty(), "No timer-based multiball")
+	game.cells.fill(0)
+	game.cells[0] = 1
+	game.remaining = 1
+	game.split_bricks.clear()
+	game.split_bricks[0] = 3
+	game.stalled = 89.9
+	game.advance_assistance(0.2)
+	check(game.remaining == 0 and game.pending_split == 0 and game.extras.is_empty(), "Rescue pulse never multiplies balls")
+	# A ball confined to a narrow repetitive path receives a safe deflection.
+	game.new_level()
+	game.state = "playing"
+	game.ball = Vector2(70, 180)
+	game.velocity = Vector2(0, 370)
+	game.motion_watch = {"time": 2.4, "min": Vector2(70, 150), "max": Vector2(70, 240), "bounces": 5}
+	game.watch_motion(0.2)
+	check(absf(game.velocity.x) > 10.0 and float(game.motion_watch.get("escape", 0.0)) > 0.0, "Repeated rigid bounces deflect ball")
+	# Game over requires a choice; continue preserves exact progress.
+	game.level = 3
+	game.new_level()
+	game.cells[0] = 0
+	var snapshot: PackedInt32Array = game.cells.duplicate()
+	var remaining_before: int = game.remaining
+	game.score = 1234
+	game.lives = 0
+	game.state = "over"
+	game.launch()
+	check(game.state == "over" and game.level == 3, "Launch cannot bypass game-over choice")
+	game.pointer_down(game.game_over_button(false).get_center())
+	check(game.state == "ready" and game.level == 3 and game.lives == 5 and game.score == 1234 and game.remaining == remaining_before and game.cells == snapshot, "Continue preserves current level, score and bricks")
+	game.lives = 0
+	game.state = "over"
+	game.pointer_down(game.game_over_button(true).get_center())
+	check(game.state == "ready" and game.level == 1 and game.score == 0 and game.lives == 5, "Restart resets progress")
 	game.free()
 	print("Maze topology and permanent wall tests: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
