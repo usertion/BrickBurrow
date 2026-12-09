@@ -72,7 +72,10 @@ var stalled := 0.0
 var rescue_knife := 0.0
 var hunt_index := -1
 var pending_split := 0
+var motion_watch: Dictionary = {}
 var assist_flash := 0.0
+var split_flash := 0.0
+var split_message := ""
 var assist_en := ""
 var assist_es := ""
 var wall_sound_cooldown := 0.0
@@ -201,6 +204,8 @@ func load_game() -> bool:
 	stalled = maxf(0.0, float(d.get("stalled", 0.0)))
 	rescue_knife = clampf(float(d.get("rescue_knife", 0.0)), 0.0, 4.0)
 	pending_split = 0
+	motion_watch = {}
+	split_flash = 0.0
 	hunt_index = -1
 	assist_flash = 0.0
 	score = maxi(0, int(d.get("score", 0)))
@@ -496,24 +501,28 @@ func notify_assist(en: String, es: String) -> void:
 	assist_es = es
 	assist_flash = 2.8
 
-func spawn_balls(count: int, temporary: bool) -> void:
+func spawn_balls(count: int, temporary: bool) -> int:
 	var available := mini(count, MAX_BALLS - 1 - extras.size())
 	if available <= 0:
-		return
+		return 0
 	var direction := velocity.normalized()
 	if direction == Vector2.ZERO:
 		direction = Vector2.UP
 	for j in range(available):
 		var angle := (0.32 + floorf(float(j) / 2.0) * 0.22) * (1.0 if j % 2 == 0 else -1.0)
-		extras.append({"pos": ball, "vel": direction.rotated(angle) * speed * multiplier(), "temporary": temporary})
+		extras.append({"pos": ball, "vel": direction.rotated(angle) * speed * multiplier(), "temporary": temporary, "watch": {}})
 	play_sound(2)
+	return available
 
 func flush_splits() -> void:
 	if pending_split <= 0:
 		return
 	var count := pending_split
 	pending_split = 0
-	spawn_balls(count, false)
+	var added := spawn_balls(count, false)
+	if added > 0:
+		split_message = tr2("Split brick", "Ladrillo multiplicador") + " · +%d" % added
+		split_flash = 3.0
 
 func nearest_remaining() -> int:
 	var chosen := -1
@@ -530,6 +539,7 @@ func nearest_remaining() -> int:
 
 func advance_assistance(dt: float) -> void:
 	assist_flash = maxf(0.0, assist_flash - dt)
+	split_flash = maxf(0.0, split_flash - dt)
 	rescue_knife = maxf(0.0, rescue_knife - dt)
 	if remaining <= 0:
 		return
@@ -541,9 +551,6 @@ func advance_assistance(dt: float) -> void:
 	if before < 15.0 and stalled >= 15.0:
 		velocity = velocity.rotated(0.18 if rng.randf() < 0.5 else -0.18)
 		notify_assist("Trajectory adjusted", "Trayectoria ajustada")
-	if before < 30.0 and stalled >= 30.0:
-		spawn_balls(2, false)
-		notify_assist("Extra balls", "Bolas de refuerzo")
 	if before < 45.0 and stalled >= 45.0:
 		rescue_knife = 4.0
 		notify_assist("Rescue knife", "Cuchillo de rescate")
@@ -555,11 +562,12 @@ func advance_assistance(dt: float) -> void:
 	if stalled >= 90.0 and remaining <= 5:
 		var target := nearest_remaining()
 		if target >= 0:
-			damage(target, true)
+			damage(target, true, false)
 			notify_assist("Rescue pulse", "Pulso de rescate")
-			flush_splits()
 
 func steer_hunt(dt: float) -> void:
+	if float(motion_watch.get("escape", 0.0)) > 0.0:
+		return
 	if hunt_index < 0 or hunt_index >= cells.size() or cells[hunt_index] <= 0:
 		return
 	var target := GRID + Vector2(hunt_index % COLS, floori(float(hunt_index) / COLS)) * TILE + Vector2.ONE * TILE / 2.0
@@ -616,7 +624,9 @@ func overlaps_bricks(pos: Vector2, radius: float) -> bool:
 	return false
 
 func reset_ball() -> void:
+	motion_watch = {}
 	pending_split = 0
+	split_flash = 0.0
 	combo = 0
 	R = BASE_R
 	extras.clear()
@@ -629,10 +639,9 @@ func reset_ball() -> void:
 
 func launch() -> void:
 	if state == "ready":
+		motion_watch = {}
 		velocity = Vector2(rng.randf_range(-0.42, 0.42), -1.0).normalized() * speed
 		state = "playing"
-	elif state == "over":
-		new_game()
 	elif state == "cleared":
 		level += 1
 		new_level()
@@ -645,7 +654,33 @@ func move_paddle(x: float) -> void:
 	if state == "ready":
 		ball.x = paddle
 
+func game_over_button(restart: bool) -> Rect2:
+	return Rect2(W / 2.0 - 200.0, PY - (125.0 if restart else 185.0), 400.0, 48.0)
+
+func continue_run() -> void:
+	if state != "over":
+		return
+	lives = 5
+	holding = false
+	mouse_held = false
+	keyboard_held = false
+	stalled = 0.0
+	rescue_knife = 0.0
+	hunt_index = -1
+	assist_flash = 0.0
+	reset_ball()
+	save_game()
+
 func pointer_down(p: Vector2) -> bool:
+	if state == "over":
+		if game_over_button(false).has_point(p):
+			continue_run()
+			return false
+		if game_over_button(true).has_point(p):
+			new_game()
+			return false
+		if not LANG.has_point(p) and not SOUND.has_point(p) and not MODE.has_point(p):
+			return false
 	if LANG.has_point(p):
 		spanish = not spanish
 		save_settings()
@@ -660,7 +695,7 @@ func pointer_down(p: Vector2) -> bool:
 			new_game()
 	elif p.y >= PY + PH:
 		move_paddle(p.x)
-		if state == "over" or state == "cleared":
+		if state == "cleared":
 			launch()
 		holding = true
 		launch()
@@ -690,13 +725,20 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		if mouse_held:
 			move_paddle(event.position.x)
+	elif event is InputEventKey and event.pressed and not event.echo and state == "over":
+		if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
+			continue_run()
+		elif event.keycode == KEY_R:
+			new_game()
 	elif event is InputEventKey and event.keycode == KEY_SPACE and not event.echo:
+		if state == "over":
+			return
 		keyboard_held = event.pressed
 		holding = keyboard_held
 		if not holding:
 			save_game()
 		if holding:
-			if state == "over" or state == "cleared":
+			if state == "cleared":
 				launch()
 			launch()
 
@@ -773,7 +815,10 @@ func activate(kind: int) -> void:
 			if overlaps_bricks(pos, R):
 				item["pos"] = ball
 	elif kind == 10:
-		spawn_balls(2, true)
+		var added := spawn_balls(2, true)
+		if added > 0:
+			split_message = tr2("Upper paddle: multiball", "Pala superior: multibola") + " · +%d" % added
+			split_flash = 3.0
 	elif kind == 18:
 		regenerate()
 	if velocity.length_squared() > 0.0:
@@ -801,7 +846,7 @@ func advance_extras(dt: float) -> void:
 		if effect_left == 0.0:
 			clear_effect()
 
-func damage(i: int, piercing: bool) -> void:
+func damage(i: int, piercing: bool, allow_split: bool = true) -> void:
 	if cells[i] <= 0:
 		return
 	cells[i] = 0 if piercing else cells[i] - 1
@@ -812,7 +857,8 @@ func damage(i: int, piercing: bool) -> void:
 		remaining -= 1
 		stalled = 0.0
 		if split_bricks.has(i):
-			pending_split += int(split_bricks[i]) - 1
+			if allow_split:
+				pending_split += int(split_bricks[i]) - 1
 			split_bricks.erase(i)
 		if i == life_brick:
 			life_brick = -1
@@ -831,6 +877,92 @@ func shockwave(x: int, y: int) -> void:
 				damage(i, true)
 
 # Permanent structure has priority over normal and piercing impacts.
+func rigid_contact() -> void:
+	motion_watch["bounces"] = int(motion_watch.get("bounces", 0)) + 1
+
+func wall_overlap(pos: Vector2) -> bool:
+	var lo := Vector2i(((pos - Vector2.ONE * R - GRID) / TILE).floor())
+	var hi := Vector2i(((pos + Vector2.ONE * R - GRID) / TILE).floor())
+	for y in range(maxi(0, lo.y), mini(ROWS - 1, hi.y) + 1):
+		for x in range(maxi(0, lo.x), mini(COLS - 1, hi.x) + 1):
+			if cells[y * COLS + x] != WALL:
+				continue
+			var rect := Rect2(GRID + Vector2(x, y) * TILE, Vector2.ONE * TILE)
+			if pos.distance_squared_to(pos.clamp(rect.position, rect.end)) < R * R - 0.01:
+				return true
+	return false
+
+func in_playfield(pos: Vector2) -> bool:
+	return pos.x >= R and pos.x <= W - R and pos.y >= CEILING + R and pos.y <= PY - R
+
+func escape_trap(spread: Vector2) -> void:
+	var direction := velocity.normalized()
+	if direction == Vector2.ZERO:
+		direction = Vector2.UP
+	var best_direction := direction
+	var best_score := -INF
+	# Try several safe deflections, favoring travel along the confined axis.
+	for angle in [0.42, -0.42, 0.80, -0.80, 1.25, -1.25, 1.57, -1.57, 2.35, -2.35, PI]:
+		var candidate := direction.rotated(float(angle))
+		var clearance := 0.0
+		for distance in [3.0, 6.0, 12.0, 20.0, 32.0]:
+			var p := ball + candidate * float(distance)
+			if not in_playfield(p) or wall_overlap(p):
+				break
+			clearance = float(distance)
+		var axis := absf(candidate.x) if spread.x < spread.y else absf(candidate.y)
+		var rank := clearance + 18.0 * axis
+		if clearance > 0.0 and rank > best_score:
+			best_score = rank
+			best_direction = candidate
+	# If collision geometry already overlaps a rigid wall, make only the
+	# smallest local correction needed to return to a legal position.
+	if best_score == -INF and wall_overlap(ball):
+		for radius in range(2, ceili(TILE + R) + 1, 2):
+			var found := false
+			for i in range(16):
+				var candidate := Vector2.RIGHT.rotated(TAU * float(i) / 16.0)
+				var p := ball + candidate * float(radius)
+				if in_playfield(p) and not overlaps_bricks(p, R):
+					ball = p
+					best_direction = candidate
+					found = true
+					break
+			if found:
+				break
+	if best_score == -INF and best_direction == direction:
+		best_direction = direction.rotated(0.7 if rng.randf() < 0.5 else -0.7)
+	velocity = best_direction * speed * multiplier()
+	motion_watch = {"escape": 1.8}
+	notify_assist("Ball freed", "Bola desatascada")
+
+func watch_motion(dt: float) -> void:
+	var escape := maxf(0.0, float(motion_watch.get("escape", 0.0)) - dt)
+	motion_watch["escape"] = escape
+	if state != "playing" or velocity.length_squared() < 1.0:
+		return
+	# Do not interfere with a ball travelling down to the player's paddle.
+	if ball.y > PY - 70.0:
+		motion_watch = {"escape": escape}
+		return
+	var lower: Vector2 = motion_watch.get("min", ball)
+	var upper: Vector2 = motion_watch.get("max", ball)
+	lower = Vector2(minf(lower.x, ball.x), minf(lower.y, ball.y))
+	upper = Vector2(maxf(upper.x, ball.x), maxf(upper.y, ball.y))
+	motion_watch["min"] = lower
+	motion_watch["max"] = upper
+	var elapsed := float(motion_watch.get("time", 0.0)) + dt
+	motion_watch["time"] = elapsed
+	if elapsed < 2.5:
+		return
+	var spread := upper - lower
+	var contacts := int(motion_watch.get("bounces", 0))
+	var stuck := contacts >= 2 and (minf(spread.x, spread.y) < 38.0 or (contacts >= 5 and maxf(spread.x, spread.y) < 105.0))
+	if stuck or (maxf(spread.x, spread.y) < 12.0):
+		escape_trap(spread)
+	else:
+		motion_watch = {"escape": escape}
+
 func bounce_wall(old: Vector2) -> bool:
 	var lo := Vector2i(((ball - Vector2.ONE * R - GRID) / TILE).floor())
 	var hi := Vector2i(((ball + Vector2.ONE * R - GRID) / TILE).floor())
@@ -857,6 +989,7 @@ func bounce_wall(old: Vector2) -> bool:
 	if strongest <= 0.0:
 		return false
 	velocity = velocity.bounce(normal)
+	rigid_contact()
 	ball = old
 	if weakened and wall_index >= 0:
 		var hits := int(wall_hits.get(wall_index, 0)) + 1
@@ -889,9 +1022,11 @@ func step(dt: float) -> void:
 		if ball.x < R:
 			ball.x = R
 			velocity.x = absf(velocity.x)
+			rigid_contact()
 		elif ball.x > W - R:
 			ball.x = W - R
 			velocity.x = -absf(velocity.x)
+			rigid_contact()
 		if velocity.y < 0.0 and old.y - R >= TOP_Y + PH and ball.y - R <= TOP_Y + PH and absf(ball.x - top_x) <= TOP_W / 2.0 + R:
 			ball.y = TOP_Y + PH + R + 0.1
 			# The color at contact selects the effect; ceiling misses give nothing.
@@ -907,8 +1042,10 @@ func step(dt: float) -> void:
 		if ball.y < CEILING + R:
 			ball.y = CEILING + R
 			velocity.y = absf(velocity.y)
+			rigid_contact()
 	if velocity.y > 0.0 and old.y + R <= PY and ball.y + R >= PY and absf(ball.x - paddle) <= paddle_width() / 2.0 + R:
 		combo = 0
+		motion_watch = {}
 		var angle := clampf((ball.x - paddle) / (paddle_width() / 2.0), -1.0, 1.0) * 1.18
 		if effect == 15:
 			angle = clampf(angle + rng.randf_range(-0.45, 0.45), -1.18, 1.18)
@@ -969,6 +1106,7 @@ func step(dt: float) -> void:
 			var replacement: Dictionary = extras.pop_back()
 			ball = replacement["pos"]
 			velocity = replacement["vel"]
+			motion_watch = replacement.get("watch", {})
 			return
 		play_sound(3)
 		if not relaxed:
@@ -976,6 +1114,9 @@ func step(dt: float) -> void:
 		combo = 0
 		if lives <= 0:
 			state = "over"
+			holding = false
+			mouse_held = false
+			keyboard_held = false
 			save_settings()
 		else:
 			reset_ball()
@@ -986,11 +1127,13 @@ func advance_secondary(delta: float) -> void:
 		return
 	var main_pos := ball
 	var main_vel := velocity
+	var main_watch := motion_watch
 	auxiliary = true
 	for i in range(extras.size() - 1, -1, -1):
 		var temporary := bool(extras[i].get("temporary", true))
 		ball = extras[i]["pos"]
 		velocity = extras[i]["vel"]
+		motion_watch = extras[i].get("watch", {})
 		aux_lost = false
 		var left := delta
 		while left > 0.000001 and state == "playing" and not aux_lost:
@@ -1000,11 +1143,13 @@ func advance_secondary(delta: float) -> void:
 		if aux_lost:
 			extras.remove_at(i)
 		else:
-			extras[i] = {"pos": ball, "vel": velocity, "temporary": temporary}
+			watch_motion(delta)
+			extras[i] = {"pos": ball, "vel": velocity, "temporary": temporary, "watch": motion_watch}
 		if state != "playing":
 			break
 	ball = main_pos
 	velocity = main_vel
+	motion_watch = main_watch
 	auxiliary = false
 
 func _physics_process(delta: float) -> void:
@@ -1019,6 +1164,7 @@ func _physics_process(delta: float) -> void:
 			var substep := minf(time_left, 1.8 / maxf(1.0, velocity.length()))
 			step(substep)
 			time_left -= substep
+		watch_motion(delta)
 		advance_secondary(delta)
 		save_elapsed += delta
 		if save_elapsed >= 2.0 or state != "playing":
@@ -1046,6 +1192,15 @@ func pill(rect: Rect2, s: String) -> void:
 	draw_rect(rect, Color("25313c"))
 	var width := ThemeDB.fallback_font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 	label_at(s, rect.position + Vector2((rect.size.x - width) / 2.0, 22), 14)
+
+func draw_game_over() -> void:
+	draw_rect(Rect2(W / 2.0 - 220.0, PY - 266.0, 440.0, 204.0), Color("10171e"))
+	centered(tr2("Game over", "Fin de partida"), PY - 237.0, 25)
+	centered(tr2("Choose how to play again", "¿Cómo quieres continuar?"), PY - 211.0, 16, MUTED)
+	draw_rect(game_over_button(false), Color("3c766b"))
+	draw_rect(game_over_button(true), Color("344552"))
+	centered(tr2("Continue level %d" % level, "Continuar nivel %d" % level), PY - 155.0, 19)
+	centered(tr2("Restart from level 1", "Reiniciar desde nivel 1"), PY - 95.0, 19)
 
 func _draw() -> void:
 	draw_rect(Rect2(0, 0, W, H), Color("151e28"))
@@ -1120,24 +1275,26 @@ func _draw() -> void:
 		draw_arc(center, TILE * 0.85, 0.0, TAU, 24, Color("f6ce68"), 1.5)
 	if holding and state == "playing":
 		var info := tr2("Bricks", "Ladrillos") + " %d  ·  " % remaining + tr2("Balls", "Bolas") + " %d" % (extras.size() + 1)
-		if assist_flash > 0.0:
+		if split_flash > 0.0:
+			info = split_message
+		elif assist_flash > 0.0:
 			info = tr2(assist_en, assist_es)
 		elif rescue_knife > 0.0:
 			info = tr2("Rescue knife", "Cuchillo de rescate") + " %.1fs" % rescue_knife
 		elif hunt_index >= 0:
 			info += tr2(" · HUNT", " · CAZA")
-		centered(info, PY - 46.0, 15, Color("f6ce68") if assist_flash > 0.0 else MUTED)
+		centered(info, PY - 46.0, 15, Color("f6ce68") if assist_flash > 0.0 or split_flash > 0.0 else MUTED)
 	if effect >= 0:
 		centered(EFFECT_LABELS[effect] + "  %.1fs" % effect_left, PY - 19.0, 20, EFFECT_COLORS[effect])
-	if not holding or state != "playing":
+	if state == "over":
+		draw_game_over()
+	elif not holding or state != "playing":
 		draw_rect(Rect2(W / 2.0 - 205.0, PY - 107.0, 410, 64), Color("10171e"))
 		var message := tr2("Hold to launch", "Mantén pulsado para lanzar")
 		if state == "playing":
 			message = tr2("Paused — hold to resume", "Pausa — mantén para seguir")
 		elif state == "cleared":
 			message = tr2("Level cleared — hold", "Nivel superado — mantén")
-		elif state == "over":
-			message = tr2("Game over — hold to retry", "Fin de partida — mantén")
 		centered(message, PY - 68.0, 20)
 		if state == "ready" and level >= 5 and level <= 25 and level % 2 == 1:
 			var idx := floori((level - 5) / 2.0)
